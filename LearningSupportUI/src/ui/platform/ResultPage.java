@@ -48,8 +48,13 @@ class ResultPage extends JPanel {
         JPanel centerPanel = new JPanel(new BorderLayout(10, 10));
         centerPanel.setBackground(Theme.BACKGROUND);
         centerPanel.add(createNavigation(), BorderLayout.NORTH);
-        centerPanel.add(createComparison(), BorderLayout.CENTER);
-        centerPanel.add(createLearningTabs(), BorderLayout.SOUTH);
+        // 원문·번역(위)과 학습 탭(아래) 사이 경계를 끌어서 높이를 바꿀 수 있다. 창이 커지면 위쪽이 더 커진다.
+        JSplitPane vertical = new JSplitPane(JSplitPane.VERTICAL_SPLIT, createComparison(), createLearningTabs());
+        vertical.setResizeWeight(0.7);
+        vertical.setContinuousLayout(true);
+        vertical.setBorder(null);
+        vertical.setBackground(Theme.BACKGROUND);
+        centerPanel.add(vertical, BorderLayout.CENTER);
         add(centerPanel, BorderLayout.CENTER);
 
         JLabel warningLabel = new JLabel(
@@ -158,9 +163,11 @@ class ResultPage extends JPanel {
 
         JSplitPane comparisonPanel = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT,
                 titledBox("Original Text", originalText),
-                titledBox("Korean Translation", translatedText));
+                titledBox("English Translation", translatedText));
         comparisonPanel.setResizeWeight(0.5);
         comparisonPanel.setDividerLocation(0.5);
+        comparisonPanel.setPreferredSize(new Dimension(700, 400));   // 원문·번역을 넉넉히
+        comparisonPanel.setMinimumSize(new Dimension(300, 150));
         return comparisonPanel;
     }
 
@@ -187,6 +194,7 @@ class ResultPage extends JPanel {
         learningTabs.addTab("Quiz", quizPanel);
         learningTabs.addTab("Checklist", checklistPanel);
         learningTabs.setPreferredSize(new Dimension(700, 230));
+        learningTabs.setMinimumSize(new Dimension(300, 150));
         return learningTabs;
     }
 

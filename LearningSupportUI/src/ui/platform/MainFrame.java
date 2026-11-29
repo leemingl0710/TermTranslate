@@ -36,7 +36,9 @@ public class MainFrame extends JFrame {
 
     public MainFrame() {
         setTitle("Learning Support Platform");
-        setSize(1000, 650);
+        // 원문·번역을 크게 보도록 높이를 늘린다 (화면이 작으면 화면 높이에 맞춤)
+        Rectangle screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+        setSize(Math.min(1100, screen.width), Math.min(900, screen.height));
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setLocationRelativeTo(null);
         setLayout(new BorderLayout());
