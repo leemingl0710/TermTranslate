@@ -1,6 +1,7 @@
-
+import java.io.Console;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.Arrays;
 import java.util.Scanner;
 import java.util.OptionalInt;
 
@@ -10,14 +11,11 @@ public class Main {
 
         try (Scanner sc = new Scanner(System.in)) {
 
-            System.out.print("MySQL 비밀번호 입력: ");
-
-            if (!sc.hasNextLine()) {
+            String dbPassword = readPassword(sc, "MySQL 비밀번호 입력: ");
+            if (dbPassword == null) {
                 System.out.println("비밀번호를 입력해 주세요.");
                 return;
             }
-
-            String dbPassword = sc.nextLine();
 
             try (Connection conn =
                     DBConnection.getConnection(dbPassword)) {
@@ -126,7 +124,7 @@ public class Main {
             String username = readLine(sc, "아이디: ");
             if (username == null) return;
 
-            String password = readLine(
+            String password = readPassword(
                 sc, "회원 비밀번호 (가입 시 8~128자): ");
             if (password == null) return;
 
@@ -185,5 +183,21 @@ public class Main {
         return sc.hasNextLine()
             ? sc.nextLine()
             : null;
+    }
+
+    private static String readPassword(Scanner sc, String prompt) {
+        Console console = System.console();
+        if (console == null) {
+            return readLine(sc, prompt);
+        }
+        char[] password = console.readPassword("%s", prompt);
+        if (password == null) {
+            return null;
+        }
+        try {
+            return new String(password);
+        } finally {
+            Arrays.fill(password, '\0');
+        }
     }
 }

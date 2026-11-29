@@ -1,4 +1,3 @@
-
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -107,5 +106,15 @@ public class UserDAO {
         }
 
         return OptionalInt.empty();
+    }
+
+    public boolean isAdmin(int userId) throws SQLException {
+        String sql = "SELECT role FROM users WHERE user_id = ?";
+        try (PreparedStatement statement = conn.prepareStatement(sql)) {
+            statement.setInt(1, userId);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() && "ADMIN".equals(rows.getString("role"));
+            }
+        }
     }
 }

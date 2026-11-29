@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS users (
     user_id INT AUTO_INCREMENT PRIMARY KEY,
     username VARCHAR(50) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
+    role ENUM('USER', 'ADMIN') NOT NULL DEFAULT 'USER',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -45,6 +46,7 @@ CREATE TABLE IF NOT EXISTS documents (
     user_id INT NOT NULL,
     file_name VARCHAR(255) NOT NULL,
     file_path VARCHAR(500),
+    content MEDIUMTEXT CHARACTER SET utf8mb4,
     uploaded_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 
     FOREIGN KEY (user_id)
@@ -76,8 +78,14 @@ CREATE TABLE IF NOT EXISTS analysis_results (
 CREATE TABLE IF NOT EXISTS api_logs (
     log_id INT AUTO_INCREMENT PRIMARY KEY,
     user_id INT,
+    document_id INT,
     request_type VARCHAR(100),
     status VARCHAR(30),
+    model VARCHAR(255),
+    input_tokens BIGINT,
+    cached_input_tokens BIGINT,
+    output_tokens BIGINT,
+    estimated_cost_usd DECIMAL(20, 8),
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 
     FOREIGN KEY (user_id)

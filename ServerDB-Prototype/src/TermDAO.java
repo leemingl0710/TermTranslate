@@ -1,4 +1,3 @@
-
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.sql.Connection;
@@ -73,10 +72,6 @@ public class TermDAO {
 
             pstmt.setString(1, searchKeyword);
             pstmt.setString(2, searchKeyword);
-
-            // 검색 오류 확인용 출력
-            System.out.println("실제 SQL 검색어: [" + searchKeyword + "]");
-            System.out.println("실행 SQL: " + pstmt);
 
             int count = 0;
 
@@ -160,13 +155,7 @@ public class TermDAO {
             pstmt.setString(2, searchKeyword);
 
             try (ResultSet rs = pstmt.executeQuery()) {
-
-                while (rs.next()) {
-                    result.append("번호: ").append(rs.getInt("term_id")).append(" / ");
-                    result.append("한국어: ").append(rs.getString("korean_term")).append(" / ");
-                    result.append("영어: ").append(rs.getString("english_term")).append(" / ");
-                    result.append("설명: ").append(rs.getString("explanation")).append("\n");
-                }
+                appendTerms(rs, result);
             }
         }
 
@@ -177,5 +166,23 @@ public class TermDAO {
         return result.toString();
     }
 
+    public String getTermsForClient(Connection conn) throws SQLException {
+        String sql = "SELECT term_id, korean_term, english_term, explanation "
+            + "FROM terms ORDER BY term_id";
+        StringBuilder result = new StringBuilder();
+        try (Statement statement = conn.createStatement();
+             ResultSet rows = statement.executeQuery(sql)) {
+            appendTerms(rows, result);
+        }
+        return result.length() == 0 ? "등록된 전공용어가 없습니다." : result.toString();
+    }
 
+    private void appendTerms(ResultSet rows, StringBuilder result) throws SQLException {
+        while (rows.next()) {
+            result.append("번호: ").append(rows.getInt("term_id")).append(" / ");
+            result.append("한국어: ").append(rows.getString("korean_term")).append(" / ");
+            result.append("영어: ").append(rows.getString("english_term")).append(" / ");
+            result.append("설명: ").append(rows.getString("explanation")).append("\n");
+        }
+    }
 }

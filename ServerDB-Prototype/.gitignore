@@ -1,0 +1,16 @@
+# 컴파일된 파일
+bin/
+*.class
+
+# 개인정보 및 비밀번호 설정
+.env
+.env.*
+*.log
+
+# 개발 환경 설정
+.vscode/
+.idea/
+
+# 운영체제 관련 파일
+.DS_Store
+Thumbs.db

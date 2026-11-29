@@ -1,14 +1,27 @@
-
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.OptionalInt;
 
 public class AnalysisResultDAO {
 
-    
-    
+    public OptionalInt findLatestResultId(Connection conn, int documentId, int userId)
+            throws SQLException {
+        String sql = "SELECT a.result_id FROM analysis_results a "
+            + "JOIN documents d ON a.document_id = d.document_id "
+            + "WHERE a.document_id = ? AND d.user_id = ? "
+            + "ORDER BY a.analyzed_at DESC, a.result_id DESC LIMIT 1";
+        try (PreparedStatement statement = conn.prepareStatement(sql)) {
+            statement.setInt(1, documentId);
+            statement.setInt(2, userId);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? OptionalInt.of(rows.getInt(1)) : OptionalInt.empty();
+            }
+        }
+    }
+
     // 1. AI 분석 결과 저장 (문서 소유권 확인)
     public int addAnalysisResult(
             Connection conn,
@@ -18,12 +31,10 @@ public class AnalysisResultDAO {
             String explanation,
             String summary) throws SQLException {
 
-        // 문서 소유자 확인
         String checkSql =
             "SELECT document_id FROM documents " +
             "WHERE document_id = ? AND user_id = ?";
 
-        // 분석 결과 저장
         String insertSql =
             "INSERT INTO analysis_results " +
             "(document_id, translated_text, explanation, summary) " +
@@ -67,8 +78,6 @@ public class AnalysisResultDAO {
         }
     }
 
-
-
     // 2. 문서별 AI 분석 결과 조회
     public void getAnalysisResultsByDocument(
             Connection conn,
@@ -110,7 +119,6 @@ public class AnalysisResultDAO {
             }
         }
     }
-
 
     // 3. 사용자별 AI 분석 결과 조회
     public void getAnalysisResultsByUser(
@@ -158,20 +166,20 @@ public class AnalysisResultDAO {
         }
     }
 
-        // 4. 클라이언트 전달용 사용자별 AI 분석 결과 조회
+    // 4. 클라이언트 전달용 사용자별 AI 분석 결과 조회
     public String getAnalysisResultsForClient(
             Connection conn,
             int userId) throws SQLException {
 
         String sql =
-                "SELECT a.result_id, d.file_name, " +
-                "a.translated_text, a.explanation, " +
-                "a.summary, a.analyzed_at " +
-                "FROM analysis_results a " +
-                "JOIN documents d " +
-                "ON a.document_id = d.document_id " +
-                "WHERE d.user_id = ? " +
-                "ORDER BY a.analyzed_at DESC";
+            "SELECT a.result_id, d.file_name, " +
+            "a.translated_text, a.explanation, " +
+            "a.summary, a.analyzed_at " +
+            "FROM analysis_results a " +
+            "JOIN documents d " +
+            "ON a.document_id = d.document_id " +
+            "WHERE d.user_id = ? " +
+            "ORDER BY a.analyzed_at DESC";
 
         StringBuilder result = new StringBuilder();
 
@@ -220,6 +228,28 @@ public class AnalysisResultDAO {
         return result.toString();
     }
 
+    // 5. 본인 AI 분석 결과 삭제
+    public boolean deleteAnalysisResult(
+            Connection conn,
+            int resultId,
+            int userId) throws SQLException {
 
+        String sql =
+            "DELETE a FROM analysis_results a " +
+            "JOIN documents d " +
+            "ON a.document_id = d.document_id " +
+            "WHERE a.result_id = ? AND d.user_id = ?";
+
+        try (PreparedStatement pstmt =
+                conn.prepareStatement(sql)) {
+
+            pstmt.setInt(1, resultId);
+            pstmt.setInt(2, userId);
+
+            int affectedRows = pstmt.executeUpdate();
+
+            return affectedRows == 1;
+        }
+    }
 }
 

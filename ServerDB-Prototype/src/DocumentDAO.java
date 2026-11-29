@@ -6,16 +6,39 @@ import java.sql.Statement;
 
 public class DocumentDAO {
 
+    public record OwnedDocument(String content) {}
+
+    public OwnedDocument findOwnedDocument(Connection conn, int documentId, int userId)
+            throws SQLException {
+        String sql = "SELECT content FROM documents WHERE document_id = ? AND user_id = ?";
+        try (PreparedStatement statement = conn.prepareStatement(sql)) {
+            statement.setInt(1, documentId);
+            statement.setInt(2, userId);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? new OwnedDocument(rows.getString("content")) : null;
+            }
+        }
+    }
+
     // 문서 정보 등록
     public int addDocument(
             Connection conn,
             int userId,
             String fileName,
             String filePath) throws SQLException {
+        return addDocument(conn, userId, fileName, filePath, null);
+    }
+
+    public int addDocument(
+            Connection conn,
+            int userId,
+            String fileName,
+            String filePath,
+            String content) throws SQLException {
 
         String sql = "INSERT INTO documents " +
-                     "(user_id, file_name, file_path) " +
-                     "VALUES (?, ?, ?)";
+                     "(user_id, file_name, file_path, content) " +
+                     "VALUES (?, ?, ?, ?)";
 
         try (PreparedStatement pstmt =
                 conn.prepareStatement(
@@ -24,6 +47,7 @@ public class DocumentDAO {
             pstmt.setInt(1, userId);
             pstmt.setString(2, fileName);
             pstmt.setString(3, filePath);
+            pstmt.setString(4, content);
 
             int affectedRows = pstmt.executeUpdate();
 
@@ -97,8 +121,10 @@ public class DocumentDAO {
                     result.append("파일 이름: ")
                         .append(rs.getString("file_name")).append(" / ");
 
-                    result.append("파일 경로: ")
-                        .append(rs.getString("file_path")).append(" / ");
+                    String filePath = rs.getString("file_path");
+                    if (filePath != null) {
+                        result.append("파일 경로: ").append(filePath).append(" / ");
+                    }
 
                     result.append("업로드 날짜: ")
                         .append(rs.getTimestamp("uploaded_at"))
