@@ -45,15 +45,21 @@ class ApiServerTest {
     private String base;
     private FakeService fake;
     private FakeTerms terms;
+    private FakeAuth auth;
+    /** 요청에 붙이는 토큰 (기본 alice). null 이면 붙이지 않음 */
+    private String token;
 
     /** 받은 파일 이름·내용을 기록하고 정해진 결과를 돌려주는 가짜 서비스. */
     static class FakeService implements AnalysisService {
         String receivedName;
         byte[] receivedBytes;
+        /** 마지막으로 받은 사용자 번호 (토큰의 주인이 넘어오는지 확인) */
+        Integer userId;
         ExtractionException failWith;
 
         @Override
-        public UploadResult analyze(String originalName, Path uploaded) throws ExtractionException {
+        public UploadResult analyze(int userId, String originalName, Path uploaded) throws ExtractionException {
+            this.userId = userId;
             receivedName = originalName;
             try {
                 receivedBytes = Files.readAllBytes(uploaded);
@@ -67,8 +73,9 @@ class ApiServerTest {
         }
 
         @Override
-        public Optional<ResultDetail> getResult(int resultId) {
-            if (resultId != 42) {
+        public Optional<ResultDetail> getResult(int userId, int resultId) {
+            this.userId = userId;
+            if (resultId != 42 || userId != 1) {   // 42번은 alice(1번) 의 결과
                 return Optional.empty();
             }
             Item item = new Item("a.pdf", "pdf", 1, Item.Origin.TEXT, "자료구조 개요",
@@ -81,7 +88,8 @@ class ApiServerTest {
         Integer deletedId;
 
         @Override
-        public List<ResultSummary> listResults(String fileQuery) {
+        public List<ResultSummary> listResults(int userId, String fileQuery) {
+            this.userId = userId;
             listedQuery = fileQuery;
             return List.of(
                     new ResultSummary(43, 8, "강의 2장.pdf", "2026-11-25T10:00", 120, true, 3),
@@ -89,8 +97,9 @@ class ApiServerTest {
         }
 
         @Override
-        public boolean deleteResult(int resultId) {
-            if (resultId != 42) {
+        public boolean deleteResult(int userId, int resultId) {
+            this.userId = userId;
+            if (resultId != 42 || userId != 1) {
                 return false;
             }
             deletedId = resultId;
@@ -169,7 +178,9 @@ class ApiServerTest {
     void start() throws Exception {
         fake = new FakeService();
         terms = new FakeTerms();
-        server = ApiServer.start(0, fake, terms, 1024, tmp);   // 테스트용 최대 크기 1KB
+        auth = new FakeAuth();
+        token = auth.tokenFor("alice");
+        server = ApiServer.start(0, fake, terms, auth, 1024, tmp);   // 테스트용 최대 크기 1KB
         base = "http://localhost:" + server.getAddress().getPort();
     }
 
@@ -178,14 +189,18 @@ class ApiServerTest {
         server.stop(0);
     }
 
+    private HttpRequest.Builder withToken(HttpRequest.Builder b) {
+        return token == null ? b : b.header("Authorization", "Bearer " + token);
+    }
+
     private HttpResponse<String> get(String path) throws Exception {
-        return http.send(HttpRequest.newBuilder(URI.create(base + path)).GET().build(),
+        return http.send(withToken(HttpRequest.newBuilder(URI.create(base + path))).GET().build(),
                 HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 
     private HttpResponse<String> upload(String fileName, byte[] body) throws Exception {
         String q = URLEncoder.encode(fileName, StandardCharsets.UTF_8);
-        return http.send(HttpRequest.newBuilder(URI.create(base + "/documents?filename=" + q))
+        return http.send(withToken(HttpRequest.newBuilder(URI.create(base + "/documents?filename=" + q)))
                         .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build(),
                 HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
@@ -235,7 +250,7 @@ class ApiServerTest {
 
     @Test
     void uploadRequiresFilename() throws Exception {
-        HttpResponse<String> res = http.send(HttpRequest.newBuilder(URI.create(base + "/documents"))
+        HttpResponse<String> res = http.send(withToken(HttpRequest.newBuilder(URI.create(base + "/documents")))
                 .POST(HttpRequest.BodyPublishers.ofByteArray("x".getBytes())).build(),
                 HttpResponse.BodyHandlers.ofString());
         assertEquals(400, res.statusCode());
@@ -298,7 +313,7 @@ class ApiServerTest {
     private HttpResponse<String> send(String method, String path, String json) throws Exception {
         HttpRequest.BodyPublisher body = json == null ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8);
-        return http.send(HttpRequest.newBuilder(URI.create(base + path))
+        return http.send(withToken(HttpRequest.newBuilder(URI.create(base + path)))
                         .header("Content-Type", "application/json").method(method, body).build(),
                 HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
@@ -418,10 +433,10 @@ class ApiServerTest {
 
     @Test
     void termsOffWithoutService() throws Exception {
-        HttpServer plain = ApiServer.start(0, fake, 1024, tmp.resolve("plain"));
+        HttpServer plain = ApiServer.start(0, fake, auth, 1024, tmp.resolve("plain"));
         try {
             String url = "http://localhost:" + plain.getAddress().getPort() + "/terms";
-            HttpResponse<String> res = http.send(HttpRequest.newBuilder(URI.create(url)).GET().build(),
+            HttpResponse<String> res = http.send(withToken(HttpRequest.newBuilder(URI.create(url))).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
             assertEquals(503, res.statusCode());
         } finally {

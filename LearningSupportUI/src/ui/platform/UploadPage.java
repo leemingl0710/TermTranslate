@@ -441,6 +441,23 @@ class UploadPage extends JPanel {
     // ---------------- 백엔드 연동용 ----------------
 
     /** 고른 순서 그대로의 파일 목록. */
+    /** 분석 중인지 (로그아웃을 막을 때 씀) */
+    boolean isRunning() {
+        return running;
+    }
+
+    /** 로그아웃할 때: 고른 파일 목록과 지난 결과를 지운다. 분석 중이면 아무것도 하지 않는다. */
+    void clearFiles() {
+        if (running) {
+            return;
+        }
+        selectedFiles.clear();
+        fileStatuses.clear();
+        forgetOutcomes();
+        refreshFileList();
+        showProgress(0, "Ready for analysis");
+    }
+
     List<File> getSelectedFiles() {
         return new ArrayList<>(selectedFiles);
     }

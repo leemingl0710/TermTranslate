@@ -3,7 +3,6 @@ package Server.service;
 import Server.db.AnalysisResultDao;
 import Server.db.DocumentDao;
 import Server.db.TermDao;
-import Server.db.UserDao;
 import Server.extract.ExtractionException;
 import Server.extract.Item;
 import Server.extract.TextExtractor;
@@ -24,7 +23,6 @@ import java.sql.SQLException;
 import java.sql.Savepoint;
 import java.util.List;
 import java.util.Optional;
-import java.util.OptionalInt;
 import java.util.UUID;
 
 /**
@@ -54,30 +52,24 @@ public final class DefaultAnalysisService implements AnalysisService {
     private final TextExtractor extractor;
     private final ConnectionFactory db;
     private final Path uploadDir;
-    private final String uploaderUsername;
     private final Translator translator;
 
     /** 번역 없이 (3단계를 건너뛰고) 추출 결과만 저장한다. */
-    public DefaultAnalysisService(TextExtractor extractor, ConnectionFactory db,
-                                  Path uploadDir, String uploaderUsername) {
-        this(extractor, db, uploadDir, uploaderUsername, null);
+    public DefaultAnalysisService(TextExtractor extractor, ConnectionFactory db, Path uploadDir) {
+        this(extractor, db, uploadDir, null);
     }
 
-    /**
-     * @param uploaderUsername 로그인이 생기기 전까지 모든 업로드를 이 사용자로 저장한다 (기본 admin).
-     * @param translator       3단계 번역·요약. null 이면 건너뛴다.
-     */
+    /** @param translator 3단계 번역·요약. null 이면 건너뛴다. */
     public DefaultAnalysisService(TextExtractor extractor, ConnectionFactory db,
-                                  Path uploadDir, String uploaderUsername, Translator translator) {
+                                  Path uploadDir, Translator translator) {
         this.extractor = extractor;
         this.db = db;
         this.uploadDir = uploadDir.toAbsolutePath().normalize();
-        this.uploaderUsername = uploaderUsername;
         this.translator = translator;
     }
 
     @Override
-    public UploadResult analyze(String originalName, Path uploaded) throws ExtractionException, SQLException {
+    public UploadResult analyze(int userId, String originalName, Path uploaded) throws ExtractionException, SQLException {
         // 1. 저장: uploads/<무작위 폴더>/<원래 이름> (같은 이름끼리 겹치지 않고, 추출 결과에도 원래 이름이 남음)
         //    파일 이름에 경로 문자(/ \ : 등)가 섞여 있어도 업로드 폴더 밖으로 나가지 않게 정리
         String safeName = originalName.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
@@ -105,9 +97,6 @@ public final class DefaultAnalysisService implements AnalysisService {
             try (Connection conn = db.open()) {
                 conn.setAutoCommit(false);
                 try {
-                    int userId = UserDao.findIdByUsername(conn, uploaderUsername)
-                            .orElseThrow(() -> new SQLException("업로드 사용자 '" + uploaderUsername
-                                    + "' 가 DB 에 없습니다. Server.tools.CreateUser 로 만들어 주세요."));
                     int documentId = DocumentDao.insert(conn, userId, originalName, saved.toString());
                     int resultId = AnalysisResultDao.insert(conn, documentId, toJson(items),
                             translation.translatedText(), translation.explanation(),
@@ -131,9 +120,9 @@ public final class DefaultAnalysisService implements AnalysisService {
     }
 
     @Override
-    public Optional<ResultDetail> getResult(int resultId) throws SQLException {
+    public Optional<ResultDetail> getResult(int userId, int resultId) throws SQLException {
         try (Connection conn = db.open()) {
-            return AnalysisResultDao.findById(conn, resultId).map(row -> new ResultDetail(
+            return AnalysisResultDao.findById(conn, resultId, userId).map(row -> new ResultDetail(
                     row.resultId(), row.documentId(), row.fileName(),
                     row.analyzedAt() == null ? null : row.analyzedAt().toString(),
                     fromJson(row.sourceTextJson()),
@@ -146,13 +135,9 @@ public final class DefaultAnalysisService implements AnalysisService {
     static final int MAX_HISTORY = 200;
 
     @Override
-    public List<ResultSummary> listResults(String fileQuery) throws SQLException {
+    public List<ResultSummary> listResults(int userId, String fileQuery) throws SQLException {
         try (Connection conn = db.open()) {
-            OptionalInt userId = UserDao.findIdByUsername(conn, uploaderUsername);
-            if (userId.isEmpty()) {
-                return List.of();
-            }
-            return AnalysisResultDao.listByUser(conn, userId.getAsInt(), fileQuery, MAX_HISTORY).stream()
+            return AnalysisResultDao.listByUser(conn, userId, fileQuery, MAX_HISTORY).stream()
                     .map(s -> new ResultSummary(s.resultId(), s.documentId(), s.fileName(),
                             s.analyzedAt() == null ? null : s.analyzedAt().toString(),
                             s.itemCount(), s.translated(), s.termCount()))
@@ -161,14 +146,12 @@ public final class DefaultAnalysisService implements AnalysisService {
     }
 
     @Override
-    public boolean deleteResult(int resultId) throws SQLException {
+    public boolean deleteResult(int userId, int resultId) throws SQLException {
         AnalysisResultDao.DocumentRef doc;
         try (Connection conn = db.open()) {
             conn.setAutoCommit(false);
             try {
-                OptionalInt userId = UserDao.findIdByUsername(conn, uploaderUsername);
-                Optional<AnalysisResultDao.DocumentRef> found = userId.isEmpty() ? Optional.empty()
-                        : AnalysisResultDao.findDocument(conn, resultId, userId.getAsInt());
+                Optional<AnalysisResultDao.DocumentRef> found = AnalysisResultDao.findDocument(conn, resultId, userId);
                 if (found.isEmpty()) {
                     conn.rollback();
                     return false;

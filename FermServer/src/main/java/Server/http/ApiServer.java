@@ -1,6 +1,12 @@
 package Server.http;
 
 import Server.DBConnection;
+import Server.auth.AuthException;
+import Server.auth.AuthService;
+import Server.auth.DefaultAuthService;
+import Server.auth.Session;
+import Server.auth.TokenStore;
+import Server.auth.User;
 import Server.db.TermDao;
 import Server.extract.ExtractionException;
 import Server.extract.ExtractorClient;
@@ -30,6 +36,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -44,6 +51,9 @@ import java.util.concurrent.Executors;
  *
  * <pre>
  * GET  /health                       서버 확인          → 200 {"status":"ok"}
+ * POST /auth/signup                  회원가입 (본문 {"username":..,"password":..}) → 201 {"token":..,"username":..}
+ * POST /auth/login                   로그인 (본문 같음) → 200 {"token":..,"username":..}
+ * POST /auth/logout                  로그아웃 (토큰을 지움) → 200 {"logged_out":true}
  * POST /documents?filename=a.pdf     업로드·분석 (pdf, pptx, ppt, png, jpg) (본문=파일) → 201 {"result_id":..,"document_id":..,"file_name":..,"item_count":..}
  * GET  /results/{id}                 결과 조회          → 200 {...}
  * GET  /results?q=강의               이력 목록 (최근 것부터, q: 파일 이름 검색) → 200 [{"result_id":..,"file_name":..,..}]
@@ -57,10 +67,13 @@ import java.util.concurrent.Executors;
  * 실패: {"error": "종류", "message": "사용자에게 보여 줄 문장"}
  * </pre>
  *
+ * <p>/health 와 /auth/* 말고는 모두 로그인이 필요하다. 요청 머리에 {@code Authorization: Bearer 토큰} 을 붙이고,
+ * 없거나 만료되면 401 LOGIN_REQUIRED. 업로드·이력·결과는 로그인한 사용자의 것만 다룬다 (용어 사전은 모두 함께 씀).
+ *
  * 실행: 이클립스에서 이 클래스를 Java Application 으로 실행, 또는 터미널에서 ./mvnw -q compile exec:java
  *
  * <p>설정 (.env, 모두 생략 가능): SERVER_PORT(8080), UPLOAD_DIR(uploads), MAX_UPLOAD_MB(50),
- * UPLOAD_USERNAME(admin), EXTRACTOR_ENGINE(python | java, JavaExtractor 참고)
+ * AUTH_TOKEN_HOURS(12, 로그인 유지 시간), EXTRACTOR_ENGINE(python | java, JavaExtractor 참고)
  * + extractor 설정 (ExtractorClient 참고) + 번역 설정 (LlmTranslator 참고,
  * LLM_BASE_URL 이 비어 있으면 번역하지 않는다)
  */
@@ -79,12 +92,15 @@ public final class ApiServer {
 
     private final AnalysisService service;
     private final TermService terms;
+    private final AuthService auth;
     private final long maxUploadBytes;
     private final Path tempDir;
 
-    private ApiServer(AnalysisService service, TermService terms, long maxUploadBytes, Path tempDir) {
+    private ApiServer(AnalysisService service, TermService terms, AuthService auth,
+                      long maxUploadBytes, Path tempDir) {
         this.service = service;
         this.terms = terms;
+        this.auth = auth;
         this.maxUploadBytes = maxUploadBytes;
         this.tempDir = tempDir;
     }
@@ -94,7 +110,7 @@ public final class ApiServer {
         int port = Integer.parseInt(env.get("SERVER_PORT", "8080"));
         Path uploadDir = Path.of(env.get("UPLOAD_DIR", "uploads"));
         long maxMb = Long.parseLong(env.get("MAX_UPLOAD_MB", "50"));
-        String uploader = env.get("UPLOAD_USERNAME", "admin");
+        long tokenHours = Long.parseLong(env.get("AUTH_TOKEN_HOURS", "12"));
 
         // 글자 추출: 기본은 파이썬 extractor. EXTRACTOR_ENGINE=java 면 자바 추출기 (pdftotext + Windows OCR)
         boolean javaEngine = "java".equalsIgnoreCase(env.get("EXTRACTOR_ENGINE", "python").strip());
@@ -110,13 +126,16 @@ public final class ApiServer {
             }
         });
         AnalysisService service = new DefaultAnalysisService(
-                extractor, DBConnection::getConnection, uploadDir, uploader, translator);
+                extractor, DBConnection::getConnection, uploadDir, translator);
         TermService terms = new DefaultTermService(DBConnection::getConnection);
-        HttpServer server = start(port, service, terms, maxMb * 1024 * 1024, uploadDir.resolve("tmp"));
+        AuthService auth = new DefaultAuthService(DBConnection::getConnection,
+                new TokenStore(Duration.ofHours(tokenHours)));
+        HttpServer server = start(port, service, terms, auth, maxMb * 1024 * 1024, uploadDir.resolve("tmp"));
 
         System.out.println("서버 시작: http://localhost:" + server.getAddress().getPort());
         System.out.println("  업로드 폴더: " + uploadDir.toAbsolutePath().normalize());
-        System.out.println("  업로드 사용자: " + uploader + ", 최대 " + maxMb + "MB");
+        System.out.println("  로그인: 필요 (토큰 " + tokenHours + "시간 유지, 서버를 다시 켜면 다시 로그인), 업로드 최대 "
+                + maxMb + "MB");
         System.out.println("  글자 추출: " + extractorInfo);
         System.out.println("  번역: " + (translator == null
                 ? "꺼짐 (.env 의 LLM_BASE_URL 이 비어 있음 → 추출 결과만 저장)" : translator.describe()));
@@ -124,27 +143,32 @@ public final class ApiServer {
     }
 
     /** 용어 사전 없이 시작한다 (/terms 는 503). port 가 0 이면 빈 포트를 고른다 (테스트용). */
-    public static HttpServer start(int port, AnalysisService service, long maxUploadBytes, Path tempDir)
-            throws IOException {
-        return start(port, service, null, maxUploadBytes, tempDir);
+    public static HttpServer start(int port, AnalysisService service, AuthService auth,
+                                   long maxUploadBytes, Path tempDir) throws IOException {
+        return start(port, service, null, auth, maxUploadBytes, tempDir);
     }
 
     /** 서버를 시작한다. port 가 0 이면 빈 포트를 고른다 (테스트용). terms 가 null 이면 /terms 는 503. */
-    public static HttpServer start(int port, AnalysisService service, TermService terms,
+    public static HttpServer start(int port, AnalysisService service, TermService terms, AuthService auth,
                                    long maxUploadBytes, Path tempDir) throws IOException {
         Files.createDirectories(tempDir);
-        ApiServer api = new ApiServer(service, terms, maxUploadBytes, tempDir);
+        ApiServer api = new ApiServer(service, terms, auth, maxUploadBytes, tempDir);
         HttpServer server = HttpServer.create(new InetSocketAddress("localhost", port), 0);
         server.createContext("/health", ex -> api.handle(ex, "GET", api::health));
-        server.createContext("/documents", ex -> api.handle(ex, "POST", api::upload));
+        server.createContext("/auth/signup", ex -> api.handle(ex, "POST", api::signup));
+        server.createContext("/auth/login", ex -> api.handle(ex, "POST", api::login));
+        server.createContext("/auth/logout", ex -> api.handle(ex, "POST", api::logout));
+        // 아래는 모두 로그인 필요 (api.authed: 토큰을 확인해 사용자를 넘긴다)
+        server.createContext("/documents", ex -> api.handle(ex, "POST", api.authed(api::upload)));
         // "/results" 는 목록, "/results/{id}" 는 한 건 (자바 HttpServer 는 가장 긴 경로가 맞는 쪽으로 보낸다)
-        server.createContext("/results", ex -> api.handle(ex, Map.of("GET", api::listResults)));
+        server.createContext("/results", ex -> api.handle(ex, Map.of("GET", api.authed(api::listResults))));
         server.createContext("/results/", ex -> api.handle(ex, Map.of(
-                "GET", api::result, "DELETE", api::deleteResult)));
+                "GET", api.authed(api::result), "DELETE", api.authed(api::deleteResult))));
         server.createContext("/terms", ex -> api.handle(ex, Map.of(
-                "GET", api::searchTerms, "POST", api::addTerm)));
+                "GET", api.authed(api::searchTerms), "POST", api.authed(api::addTerm))));
         server.createContext("/terms/", ex -> api.handle(ex, Map.of(
-                "PUT", api::updateTerm, "DELETE", api::deleteTerm, "POST", api::approveTerm)));
+                "PUT", api.authed(api::updateTerm), "DELETE", api.authed(api::deleteTerm),
+                "POST", api.authed(api::approveTerm))));
         // 추출이 오래 걸릴 수 있어 요청을 여러 스레드에서 나눠 처리한다.
         ExecutorService pool = Executors.newFixedThreadPool(4);
         server.setExecutor(pool);
@@ -157,6 +181,12 @@ public final class ApiServer {
     @FunctionalInterface
     private interface Handler {
         Response handle(HttpExchange ex) throws Exception;
+    }
+
+    /** 로그인한 사용자가 필요한 요청 */
+    @FunctionalInterface
+    private interface UserHandler {
+        Response handle(HttpExchange ex, User user) throws Exception;
     }
 
     private record Response(int status, Object body) {
@@ -191,6 +221,13 @@ public final class ApiServer {
             res = handler.handle(ex);
         } catch (HttpError e) {
             res = error(e.status, e.error, e.getMessage());
+        } catch (AuthException e) {
+            int status = switch (e.getType()) {
+                case AuthException.INVALID_LOGIN -> 401;
+                case AuthException.DUPLICATE_USER -> 409;
+                default -> 400;
+            };
+            res = error(status, e.getType(), e.getMessage());
         } catch (TermException e) {
             int status = TermException.DUPLICATE_TERM.equals(e.getErrorType()) ? 409 : 400;
             res = error(status, e.getErrorType(), e.getMessage());
@@ -210,7 +247,68 @@ public final class ApiServer {
         return new Response(200, Map.of("status", "ok"));
     }
 
-    private Response upload(HttpExchange ex) throws Exception {
+    // ---------------- 로그인 ----------------
+
+    /** POST /auth/signup, /auth/login 본문 */
+    record Credentials(String username, String password) {
+    }
+
+    /** 로그인 응답: 이후 요청에 붙일 토큰 */
+    record LoginResponse(String token, String username) {
+        static LoginResponse of(Session s) {
+            return new LoginResponse(s.token(), s.user().username());
+        }
+    }
+
+    static final String LOGIN_REQUIRED = "LOGIN_REQUIRED";
+
+    private AuthService auth() throws HttpError {
+        if (auth == null) {
+            throw new HttpError(503, "NOT_AVAILABLE", "로그인 기능이 꺼져 있습니다.");
+        }
+        return auth;
+    }
+
+    private Response signup(HttpExchange ex) throws Exception {
+        requireExactPath(ex, "/auth/signup");
+        Credentials c = readJson(ex, Credentials.class, "가입 정보가 비어 있습니다.");
+        return new Response(201, LoginResponse.of(auth().signup(c.username(), c.password())));
+    }
+
+    private Response login(HttpExchange ex) throws Exception {
+        requireExactPath(ex, "/auth/login");
+        Credentials c = readJson(ex, Credentials.class, "로그인 정보가 비어 있습니다.");
+        return new Response(200, LoginResponse.of(auth().login(c.username(), c.password())));
+    }
+
+    private Response logout(HttpExchange ex) throws Exception {
+        requireExactPath(ex, "/auth/logout");
+        bearerToken(ex).ifPresent(auth::logout);
+        return new Response(200, Map.of("logged_out", true));
+    }
+
+    /** 토큰을 확인해 사용자를 넘겨주는 handler 로 감싼다. 토큰이 없거나 만료되면 401. */
+    private Handler authed(UserHandler handler) {
+        return ex -> {
+            User user = bearerToken(ex).flatMap(auth()::userFor).orElseThrow(() ->
+                    new HttpError(401, LOGIN_REQUIRED, "로그인이 필요합니다. 다시 로그인하세요."));
+            return handler.handle(ex, user);
+        };
+    }
+
+    /** "Authorization: Bearer 토큰" 의 토큰 */
+    private static Optional<String> bearerToken(HttpExchange ex) {
+        String header = ex.getRequestHeaders().getFirst("Authorization");
+        if (header == null || !header.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            return Optional.empty();
+        }
+        String token = header.substring(7).strip();
+        return token.isEmpty() ? Optional.empty() : Optional.of(token);
+    }
+
+    // ---------------- 업로드·결과 ----------------
+
+    private Response upload(HttpExchange ex, User user) throws Exception {
         String fileName = queryParam(ex, "filename")
                 .map(String::strip)
                 .filter(s -> !s.isEmpty())
@@ -229,16 +327,17 @@ public final class ApiServer {
             if (size == 0) {
                 throw new HttpError(400, "BAD_REQUEST", "파일 내용이 비어 있습니다.");
             }
-            UploadResult result = service.analyze(fileName, temp);
+            UploadResult result = service.analyze(user.userId(), fileName, temp);
             return new Response(201, result);
         } finally {
             Files.deleteIfExists(temp);   // 서비스가 옮겼으면 이미 없음
         }
     }
 
-    private Response result(HttpExchange ex) throws Exception {
+    private Response result(HttpExchange ex, User user) throws Exception {
         int id = idFromPath(ex, "/results/", "결과");
-        Optional<ResultDetail> detail = service.getResult(id);
+        // 다른 사용자의 결과도 "없음" 으로 답한다 (있는지조차 알 수 없게)
+        Optional<ResultDetail> detail = service.getResult(user.userId(), id);
         if (detail.isEmpty()) {
             throw new HttpError(404, "NOT_FOUND", "결과가 없습니다: " + id);
         }
@@ -247,14 +346,14 @@ public final class ApiServer {
 
     // ---------------- 이력 (History 화면) ----------------
 
-    private Response listResults(HttpExchange ex) throws Exception {
+    private Response listResults(HttpExchange ex, User user) throws Exception {
         requireExactPath(ex, "/results");
-        return new Response(200, service.listResults(queryParam(ex, "q").orElse("")));
+        return new Response(200, service.listResults(user.userId(), queryParam(ex, "q").orElse("")));
     }
 
-    private Response deleteResult(HttpExchange ex) throws Exception {
+    private Response deleteResult(HttpExchange ex, User user) throws Exception {
         int id = idFromPath(ex, "/results/", "결과");
-        if (!service.deleteResult(id)) {
+        if (!service.deleteResult(user.userId(), id)) {
             throw new HttpError(404, "NOT_FOUND", "결과가 없습니다: " + id);
         }
         return new Response(200, Map.of("deleted", true));
@@ -273,20 +372,20 @@ public final class ApiServer {
         return terms;
     }
 
-    private Response searchTerms(HttpExchange ex) throws Exception {
+    private Response searchTerms(HttpExchange ex, User user) throws Exception {
         requireExactPath(ex, "/terms");
         boolean unverifiedOnly = queryParam(ex, "unverified").map("true"::equalsIgnoreCase).orElse(false);
         return new Response(200, terms().search(queryParam(ex, "q").orElse(""), unverifiedOnly));
     }
 
-    private Response addTerm(HttpExchange ex) throws Exception {
+    private Response addTerm(HttpExchange ex, User user) throws Exception {
         requireExactPath(ex, "/terms");
         TermInput in = readTermInput(ex);
         TermEntry saved = terms().add(in.korean(), in.english(), in.explanation());
         return new Response(201, saved);
     }
 
-    private Response updateTerm(HttpExchange ex) throws Exception {
+    private Response updateTerm(HttpExchange ex, User user) throws Exception {
         int id = idFromPath(ex, "/terms/", "용어");
         TermInput in = readTermInput(ex);
         Optional<TermEntry> saved = terms().update(id, in.korean(), in.english(), in.explanation());
@@ -296,7 +395,7 @@ public final class ApiServer {
         return new Response(200, saved.get());
     }
 
-    private Response approveTerm(HttpExchange ex) throws Exception {
+    private Response approveTerm(HttpExchange ex, User user) throws Exception {
         String path = ex.getRequestURI().getPath();
         if (!path.endsWith(APPROVE_SUFFIX)) {
             throw new HttpError(404, "NOT_FOUND", "없는 주소입니다: " + path);
@@ -317,7 +416,7 @@ public final class ApiServer {
 
     private static final String APPROVE_SUFFIX = "/approve";
 
-    private Response deleteTerm(HttpExchange ex) throws Exception {
+    private Response deleteTerm(HttpExchange ex, User user) throws Exception {
         int id = idFromPath(ex, "/terms/", "용어");
         if (!terms().delete(id)) {
             throw new HttpError(404, "NOT_FOUND", "용어가 없습니다: " + id);
@@ -326,6 +425,11 @@ public final class ApiServer {
     }
 
     private TermInput readTermInput(HttpExchange ex) throws IOException, HttpError {
+        return readJson(ex, TermInput.class, "용어 내용이 비어 있습니다.");
+    }
+
+    /** 작은 JSON 본문을 읽는다. 비었거나 형식이 틀리면 400, 너무 크면 413. */
+    private static <T> T readJson(HttpExchange ex, Class<T> type, String emptyMessage) throws IOException, HttpError {
         byte[] body;
         try (InputStream in = ex.getRequestBody()) {
             body = in.readNBytes(MAX_JSON_BYTES + 1);
@@ -334,9 +438,9 @@ public final class ApiServer {
             throw new HttpError(413, "TOO_LARGE", "요청 내용이 너무 큽니다.");
         }
         try {
-            TermInput in = JSON.readValue(body, TermInput.class);
+            T in = JSON.readValue(body, type);
             if (in == null) {
-                throw new HttpError(400, "BAD_REQUEST", "용어 내용이 비어 있습니다.");
+                throw new HttpError(400, "BAD_REQUEST", emptyMessage);
             }
             return in;
         } catch (IOException e) {

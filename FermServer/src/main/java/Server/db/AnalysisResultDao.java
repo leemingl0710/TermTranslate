@@ -66,13 +66,14 @@ public final class AnalysisResultDao {
         }
     }
 
-    public static Optional<Row> findById(Connection conn, int resultId) throws SQLException {
+    public static Optional<Row> findById(Connection conn, int resultId, int userId) throws SQLException {
         String sql = "SELECT r.result_id, r.document_id, d.file_name, r.analyzed_at, r.source_text::text, "
                 + "r.translated_text, r.explanation, r.summary, r.exam_questions "
                 + "FROM analysis_results r JOIN documents d ON d.document_id = r.document_id "
-                + "WHERE r.result_id = ?";
+                + "WHERE r.result_id = ? AND d.user_id = ?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setInt(1, resultId);
+            ps.setInt(2, userId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (!rs.next()) {
                     return Optional.empty();

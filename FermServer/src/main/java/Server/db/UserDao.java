@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Optional;
 import java.util.OptionalInt;
 
 /** users 테이블. */
@@ -19,6 +20,21 @@ public final class UserDao {
             ps.setString(1, username);
             try (ResultSet rs = ps.executeQuery()) {
                 return rs.next() ? OptionalInt.of(rs.getInt(1)) : OptionalInt.empty();
+            }
+        }
+    }
+
+    /** 로그인 확인용: 아이디(대소문자 구분 없음)로 사용자와 저장된 비밀번호 해시를 찾는다. */
+    public record Account(int userId, String username, String passwordHash) {
+    }
+
+    public static Optional<Account> findAccount(Connection conn, String username) throws SQLException {
+        String sql = "SELECT user_id, username, password_hash FROM users WHERE lower(username) = lower(?)";
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, username);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(new Account(rs.getInt(1), rs.getString(2), rs.getString(3)))
+                        : Optional.empty();
             }
         }
     }

@@ -32,14 +32,19 @@
 1. **서버**: `FermServer` 의 `Server.http.ApiServer` 를 Java Application 으로 실행
    - 터미널: `cd FermServer && ./mvnw -q compile exec:java`
    - `서버 시작: http://localhost:8080` 이 나오면 준비 완료
-2. **클라이언트**: `LearningSupportUI` 의 `ui.Main` 실행
+2. **클라이언트**: `LearningSupportUI` 의 `ui.platform.MainFrame` 실행
    - 터미널: `cd LearningSupportUI && ./mvnw -q compile exec:java`
-3. File Upload → Select Files (PDF) → Analyze → 결과 화면에 추출된 글자 표시
+3. 로그인 (계정이 없으면 로그인 화면의 **Create one** 으로 가입) → File Upload → Select Files → Analyze → 결과 화면
+
+옛 화면 `ui.Main` 은 로그인이 없어 서버의 업로드 · 이력 · 용어 요청이 401 로 막힌다. 새 화면을 쓴다.
 
 ## 서버 API
 | 요청 | 설명 | 성공 응답 |
 |---|---|---|
-| `GET /health` | 서버 확인 | `200 {"status":"ok"}` |
+| `GET /health` | 서버 확인 (로그인 필요 없음) | `200 {"status":"ok"}` |
+| `POST /auth/signup` (본문: `{"username", "password"}`) | 회원가입 후 바로 로그인 (아이디 3~30자 영문 · 숫자 · `_ . -`, 비밀번호 8자 이상) | `201 {"token", "username"}` |
+| `POST /auth/login` (본문 같음) | 로그인 | `200 {"token", "username"}` |
+| `POST /auth/logout` | 로그아웃 (토큰을 지움) | `200 {"logged_out":true}` |
 | `POST /documents?filename=a.pdf` (본문: 파일) | 업로드 · 추출 · 저장 | `201 {"result_id", "document_id", "file_name", "item_count"}` |
 | `GET /results/{id}` | 결과 조회 | `200 {"file_name", "items", "summary", ...}` |
 | `GET /results?q=강의` | 이력 목록 (최근 것부터, `q`: 파일 이름 검색, 생략하면 전체) | `200 [{"result_id", "file_name", "analyzed_at", "item_count", "translated", "term_count"}]` |
@@ -50,8 +55,14 @@
 | `POST /terms/{id}/approve` | 자동으로 들어간 용어 승인 | `200 {"term_id", ..., "verified":true}` |
 | `DELETE /terms/{id}` | 용어 삭제 | `200 {"deleted":true}` |
 
+**로그인**: `/health` 와 `/auth/*` 말고는 모두 요청 머리에 `Authorization: Bearer 토큰` 이 필요하다
+(없거나 만료되면 `401 LOGIN_REQUIRED`). 업로드 · 이력 · 결과는 **로그인한 사용자의 것만** 다룬다
+(다른 사람 결과 번호를 넣으면 404). 용어 사전은 모두가 함께 쓴다.
+토큰은 서버 메모리에 12시간 (`AUTH_TOKEN_HOURS`) 보관되고 서버를 다시 켜면 사라진다.
+비밀번호는 PBKDF2 해시로만 저장하고, 로그인 실패는 아이디가 없든 비밀번호가 틀리든 같은 문장으로 알린다.
+
 실패하면 `{"error": "종류", "message": "사용자에게 보여 줄 문장"}`
-(400 잘못된 요청 · 404 없음 · 405 잘못된 요청 방식 · 409 이미 있는 용어 · 413 너무 큼 · 500 서버 오류)
+(400 잘못된 요청 · 401 로그인 필요/틀림 · 404 없음 · 405 잘못된 요청 방식 · 409 이미 있는 용어/아이디 · 413 너무 큼 · 500 서버 오류)
 
 용어 규칙: 한국어는 꼭 있어야 하고 100자 이하, 영어도 100자 이하, 같은 한국어 용어는 하나만.
 여기서 넣은 용어는 다음 분석부터 번역기의 사전으로 쓰인다.
@@ -87,7 +98,8 @@
 - 서버 콘솔에 묶음별 진행 상황과 용어 일치율이 찍힌다 (`[번역 파일이름] ...`).
 
 ## 현재 상태
-- 로그인 없음: 모든 업로드는 `admin` 사용자로 저장 (`Server.tools.CreateUser` 로 사용자 생성)
+- 로그인: 앱에서 가입 · 로그인 · 로그아웃. 사용자마다 자기 업로드 · 이력 · 결과만 보인다.
+  로그인 전에 올린 자료는 모두 `admin` 계정 것이다 (개발자는 `Server.tools.CreateUser` 로도 사용자를 만들 수 있음)
 - 지원 형식: PDF, PPTX, PPT, 사진(PNG, JPG). PPT·PPTX 는 LibreOffice 로 PDF 로 바꿔서 처리하고,
   사진은 한 페이지 PDF 로 바꿔 페이지 전체를 OCR 한다 (`extractor/README.md` 참고).
   자바 추출기(`EXTRACTOR_ENGINE=java`)는 PDF, PPTX 와 사진(Windows OCR)만
@@ -96,7 +108,8 @@
 - 공용 용어 사전(`terms`)은 분석할 때마다 LLM 이 찾은 전공용어로 채워짐 (확인 전 상태). 자동 인식은 LLM 판단이라 가끔 일반 단어가 섞이니 용어 사전 화면에서 확인 필요
 - 새 UI(`ui/platform`, 실행: `ui.platform.MainFrame`): 업로드(여러 파일 순서대로) · 결과(페이지별 원문 ↔ 번역) ·
   이력(목록 · 검색 · 보기 · 삭제) · 용어 사전(검색 · 추가 · 수정 · 삭제 · 자동 추가 용어 승인)이 서버와 연결됨.
-  로그인 · 단원 · 평가 · OCR 확인 화면은 아직 데모. 기존 화면 `ui.Main` 도 그대로 동작
+  로그인 화면도 서버와 연결됨 (가입 · 로그인 · 로그아웃, 토큰 만료 시 로그인 화면으로).
+  단원 · 평가 · OCR 확인 화면은 아직 데모. 기존 화면 `ui.Main` 은 로그인이 없어 서버 기능이 막힘
 - 업로드 실패: 목록에 이유와 할 일을 보여 주고, **Retry Failed** 로 다시 시도할 수 있는 실패만 다시 올린다
   (성공한 파일은 다시 분석하지 않음). 손상 · 암호 · 형식 · 크기 문제는 파일을 바꿔야 하므로 건너뛴다 (`FailureAdvice`).
   서버가 꺼져 있었으면 서버를 켠 뒤 Retry Failed 로 이어서 분석

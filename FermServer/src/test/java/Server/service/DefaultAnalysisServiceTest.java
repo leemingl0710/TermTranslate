@@ -34,11 +34,11 @@ class DefaultAnalysisServiceTest {
                     dbTouched.set(true);
                     throw new AssertionError("추출이 실패하면 DB 를 열면 안 됨");
                 },
-                uploads, "admin");
+                uploads);
 
         Path upload = Files.writeString(tmp.resolve("part"), "%PDF");
         ExtractionException e = assertThrows(ExtractionException.class,
-                () -> service.analyze("강의 1장.pdf", upload));
+                () -> service.analyze(1, "강의 1장.pdf", upload));
 
         assertEquals("강의 1장.pdf", seen[0].getFileName().toString(), "원래 이름으로 저장해 추출");
         assertTrue(e.getMessage().endsWith("강의 1장.pdf"));
@@ -56,7 +56,7 @@ class DefaultAnalysisServiceTest {
                 () -> {
                     throw new SQLException("DB 없음 (테스트)");
                 },
-                tmp.resolve("uploads"), "admin",
+                tmp.resolve("uploads"),
                 (name, items) -> {
                     translated.set(true);
                     assertEquals(1, items.size(), "추출 결과를 그대로 넘긴다");
@@ -64,7 +64,7 @@ class DefaultAnalysisServiceTest {
                 });
 
         Path upload = Files.writeString(tmp.resolve("part"), "%PDF");
-        SQLException e = assertThrows(SQLException.class, () -> service.analyze("a.pdf", upload));
+        SQLException e = assertThrows(SQLException.class, () -> service.analyze(1, "a.pdf", upload));
         assertTrue(translated.get(), "추출 뒤에 번역을 부른다");
         assertEquals("DB 없음 (테스트)", e.getMessage(), "번역 오류는 삼키고 저장 단계까지 간다");
     }
@@ -78,10 +78,10 @@ class DefaultAnalysisServiceTest {
                     seen[0] = file;
                     throw new ExtractionException("CorruptedFileError", "x");
                 },
-                () -> null, uploads, "admin");
+                () -> null, uploads);
 
         Path upload = Files.writeString(tmp.resolve("part"), "%PDF");
-        assertThrows(ExtractionException.class, () -> service.analyze("../../etc/evil.pdf", upload));
+        assertThrows(ExtractionException.class, () -> service.analyze(1, "../../etc/evil.pdf", upload));
         assertTrue(seen[0].toAbsolutePath().normalize().startsWith(uploads.toAbsolutePath().normalize()));
         assertEquals("upload.._.._etc_evil.pdf", seen[0].getFileName().toString());
     }

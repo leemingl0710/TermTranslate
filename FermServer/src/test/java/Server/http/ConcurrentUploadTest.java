@@ -48,6 +48,8 @@ class ConcurrentUploadTest {
     Path tmp;
     private HttpServer server;
     private final HttpClient http = HttpClient.newHttpClient();
+    private final FakeAuth auth = new FakeAuth();
+    private final String token = auth.tokenFor("alice");
 
     /**
      * 오래 걸리는 분석 흉내: 요청 N개가 모두 안에 들어올 때까지 기다렸다가 끝낸다.
@@ -67,7 +69,7 @@ class ConcurrentUploadTest {
         }
 
         @Override
-        public UploadResult analyze(String originalName, Path uploaded) {
+        public UploadResult analyze(int userId, String originalName, Path uploaded) {
             int now = running.incrementAndGet();
             maxRunning.accumulateAndGet(now, Math::max);
             try {
@@ -89,17 +91,17 @@ class ConcurrentUploadTest {
         }
 
         @Override
-        public Optional<ResultDetail> getResult(int resultId) {
+        public Optional<ResultDetail> getResult(int userId, int resultId) {
             return Optional.empty();
         }
 
         @Override
-        public List<ResultSummary> listResults(String fileQuery) {
+        public List<ResultSummary> listResults(int userId, String fileQuery) {
             return List.of();
         }
 
         @Override
-        public boolean deleteResult(int resultId) {
+        public boolean deleteResult(int userId, int resultId) {
             return false;
         }
     }
@@ -115,6 +117,7 @@ class ConcurrentUploadTest {
         String q = URLEncoder.encode(fileName, StandardCharsets.UTF_8);
         return http.sendAsync(HttpRequest.newBuilder(URI.create(
                                 "http://localhost:" + server.getAddress().getPort() + "/documents?filename=" + q))
+                        .header("Authorization", "Bearer " + token)
                         .POST(HttpRequest.BodyPublishers.ofString(body)).build(),
                 HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
@@ -122,7 +125,7 @@ class ConcurrentUploadTest {
     @Test
     void uploadsAreAnalyzedAtTheSameTimeWithoutMixingUp() throws Exception {
         SlowService service = new SlowService(THREADS);
-        server = ApiServer.start(0, service, 1024 * 1024, tmp);
+        server = ApiServer.start(0, service, auth, 1024 * 1024, tmp);
 
         List<CompletableFuture<HttpResponse<String>>> calls = new ArrayList<>();
         for (int i = 1; i <= THREADS; i++) {
@@ -158,7 +161,7 @@ class ConcurrentUploadTest {
         // 스레드보다 많은 요청: 넘는 것은 기다렸다가 처리되고, 모두 성공한다
         int uploads = THREADS * 2;
         SlowService service = new SlowService(THREADS);   // 처음 4개가 모이면 나머지는 바로 끝남
-        server = ApiServer.start(0, service, 1024 * 1024, tmp);
+        server = ApiServer.start(0, service, auth, 1024 * 1024, tmp);
 
         List<CompletableFuture<HttpResponse<String>>> calls = new ArrayList<>();
         for (int i = 1; i <= uploads; i++) {

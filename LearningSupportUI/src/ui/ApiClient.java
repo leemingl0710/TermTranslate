@@ -27,6 +27,10 @@ import java.util.Map;
  * 화면 스레드(EDT)가 아닌 SwingWorker 등에서 부를 것.
  *
  * <p>서버 주소는 기본 http://localhost:8080 이며, 실행 옵션 -Dserver.url=... 로 바꿀 수 있다.
+ *
+ * <p>{@link #login} 이나 {@link #signup} 이 성공하면 받은 토큰을 기억했다가 모든 요청에
+ * {@code Authorization: Bearer 토큰} 으로 붙인다. 서버가 401 LOGIN_REQUIRED 를 돌려주면(토큰 만료·서버 재시작)
+ * 토큰을 지우고 {@link #setOnLoginRequired} 로 등록한 일을 부른다.
  */
 public final class ApiClient {
 
@@ -50,6 +54,13 @@ public final class ApiClient {
         public String getError() {
             return error;
         }
+    }
+
+    /** 로그인·회원가입 응답. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record LoginResult(
+            @JsonProperty("token") String token,
+            @JsonProperty("username") String username) {
     }
 
     /** POST /documents 응답. */
@@ -131,6 +142,9 @@ public final class ApiClient {
         }
     }
 
+    /** 서버가 "다시 로그인하세요" 라고 할 때의 오류 종류 */
+    public static final String LOGIN_REQUIRED = "LOGIN_REQUIRED";
+
     private static final ObjectMapper JSON = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
@@ -138,6 +152,11 @@ public final class ApiClient {
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
             .build();
+
+    /** 로그인 토큰. 로그인 전·로그아웃 뒤에는 null. 여러 스레드에서 읽는다. */
+    private volatile String token;
+    private volatile String username;
+    private volatile Runnable onLoginRequired = () -> { };
 
     public ApiClient(String baseUrl) {
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
@@ -162,6 +181,76 @@ public final class ApiClient {
             return false;
         }
     }
+
+    // ---------------- 로그인 ----------------
+
+    /** 로그인한다. 틀리면 ApiException(401, INVALID_LOGIN). */
+    public LoginResult login(String user, String password) throws ApiException {
+        return remember(send(authRequest("/auth/login", user, password), LoginResult.class));
+    }
+
+    /** 가입하고 바로 로그인한다. 같은 아이디가 있으면 ApiException(409, DUPLICATE_USER). */
+    public LoginResult signup(String user, String password) throws ApiException {
+        return remember(send(authRequest("/auth/signup", user, password), LoginResult.class));
+    }
+
+    /** 로그아웃한다. 서버에 알리지 못해도 이 앱의 토큰은 지운다. */
+    public void logout() {
+        String old = token;
+        token = null;
+        username = null;
+        if (old == null) {
+            return;
+        }
+        try {
+            http.send(HttpRequest.newBuilder(URI.create(baseUrl + "/auth/logout"))
+                            .timeout(Duration.ofSeconds(5))
+                            .header("Authorization", "Bearer " + old)
+                            .POST(HttpRequest.BodyPublishers.noBody()).build(),
+                    HttpResponse.BodyHandlers.discarding());
+        } catch (IOException e) {
+            // 서버가 꺼져 있어도 로그아웃은 된 것으로 본다 (토큰은 서버를 다시 켜면 어차피 사라짐)
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    public boolean isLoggedIn() {
+        return token != null;
+    }
+
+    /** 로그인한 아이디 (서버에 저장된 표기). 로그인 전이면 null. */
+    public String username() {
+        return username;
+    }
+
+    /** 서버가 "다시 로그인하세요"(401 LOGIN_REQUIRED) 라고 할 때 할 일. 요청한 작업 스레드에서 불린다. */
+    public void setOnLoginRequired(Runnable action) {
+        onLoginRequired = action == null ? () -> { } : action;
+    }
+
+    private LoginResult remember(LoginResult r) {
+        token = r.token();
+        username = r.username();
+        return r;
+    }
+
+    private HttpRequest authRequest(String path, String user, String password) throws ApiException {
+        Map<String, String> body = new LinkedHashMap<>();
+        body.put("username", user);
+        body.put("password", password);
+        try {
+            return HttpRequest.newBuilder(URI.create(baseUrl + path))
+                    .timeout(Duration.ofSeconds(30))
+                    .header("Content-Type", "application/json; charset=utf-8")
+                    .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body), StandardCharsets.UTF_8))
+                    .build();
+        } catch (IOException e) {
+            throw new ApiException(0, "BAD_REQUEST", "요청을 만들 수 없습니다: " + e.getMessage());
+        }
+    }
+
+    // ---------------- 업로드·결과 ----------------
 
     /** 파일을 올리고 분석이 끝날 때까지 기다린다. */
     public UploadResult upload(Path file) throws ApiException {
@@ -281,6 +370,11 @@ public final class ApiClient {
     }
 
     private <T> T send(HttpRequest req, JavaType type) throws ApiException {
+        String current = token;
+        if (current != null) {
+            req = HttpRequest.newBuilder(req, (name, value) -> true)
+                    .header("Authorization", "Bearer " + current).build();
+        }
         HttpResponse<String> res;
         try {
             res = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
@@ -301,9 +395,16 @@ public final class ApiClient {
                 return JSON.readValue(res.body(), type);
             }
             JsonNode err = JSON.readTree(res.body());
-            throw new ApiException(res.statusCode(),
+            ApiException e = new ApiException(res.statusCode(),
                     err.path("error").asText("HTTP_" + res.statusCode()),
                     err.path("message").asText("서버 오류 (" + res.statusCode() + ")"));
+            if (res.statusCode() == 401 && LOGIN_REQUIRED.equals(e.getError()) && current != null) {
+                // 토큰이 만료됐거나 서버가 다시 켜짐 → 로그인 화면으로
+                token = null;
+                username = null;
+                onLoginRequired.run();
+            }
+            throw e;
         } catch (IOException e) {
             throw new ApiException(res.statusCode(), "BAD_RESPONSE",
                     "서버 응답을 읽을 수 없습니다 (" + res.statusCode() + ")");

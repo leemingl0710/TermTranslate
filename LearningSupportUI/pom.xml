@@ -13,7 +13,7 @@
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <!-- ./mvnw -q compile exec:java 로 실행할 클래스 -->
-        <exec.mainClass>ui.Main</exec.mainClass>
+        <exec.mainClass>ui.platform.MainFrame</exec.mainClass>
     </properties>
 
     <dependencies>

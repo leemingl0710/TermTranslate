@@ -21,6 +21,12 @@ public class MainFrame extends JFrame {
     private final CardLayout cardLayout = new CardLayout();
     private final JPanel contentPanel = new JPanel(cardLayout);
     private final JPanel menuPanel = new JPanel(new GridLayout(6, 1, 5, 10));
+    /** 왼쪽: 메뉴 + 로그인한 사용자·로그아웃. 로그인 전에는 숨긴다. */
+    private final JPanel sidePanel = new JPanel(new BorderLayout(0, 10));
+    private final JLabel userLabel = new JLabel();
+    private final JButton logoutButton = new JButton("Logout");
+    private final ApiClient api;
+    private final LoginPage loginPage;
 
     private final UploadPage uploadPage;
     private final OcrReviewPage ocrPage;
@@ -40,17 +46,33 @@ public class MainFrame extends JFrame {
         title.setBorder(BorderFactory.createEmptyBorder(15, 20, 15, 20));
         add(title, BorderLayout.NORTH);
 
-        menuPanel.setPreferredSize(new Dimension(190, 0));
+        sidePanel.setPreferredSize(new Dimension(190, 0));
         addMenuButton("Home", Page.HOME);
         addMenuButton("File Upload", Page.UPLOAD);
         addMenuButton("Analysis Results", Page.RESULT);
         addMenuButton("History", Page.HISTORY);
         addMenuButton("Term Dictionary", Page.TERMS);
         addMenuButton("Evaluation", Page.EVALUATION);
-        add(menuPanel, BorderLayout.WEST);
+        userLabel.setFont(Theme.font(Font.PLAIN, 12));
+        userLabel.setForeground(Theme.MUTED);
+        logoutButton.addActionListener(e -> logout());
+        JPanel accountPanel = new JPanel(new BorderLayout(0, 5));
+        accountPanel.setBorder(BorderFactory.createEmptyBorder(0, 6, 10, 6));
+        accountPanel.add(userLabel, BorderLayout.NORTH);
+        accountPanel.add(logoutButton, BorderLayout.SOUTH);
+        // 메뉴 버튼은 위쪽에 원래 높이로, 계정 칸은 맨 아래에
+        JPanel menuHolder = new JPanel(new BorderLayout());
+        menuHolder.add(menuPanel, BorderLayout.NORTH);
+        menuPanel.setPreferredSize(new Dimension(190, 6 * 55));
+        sidePanel.add(menuHolder, BorderLayout.CENTER);
+        sidePanel.add(accountPanel, BorderLayout.SOUTH);
+        add(sidePanel, BorderLayout.WEST);
 
         Navigator navigator = this::showPage;
-        ApiClient api = ApiClient.fromSystem();
+        api = ApiClient.fromSystem();
+        // 토큰이 만료되거나 서버가 다시 켜지면 로그인 화면으로
+        api.setOnLoginRequired(() -> SwingUtilities.invokeLater(
+                () -> backToLogin("Your session has expired. Please sign in again.")));
         resultPage = new ResultPage();
         // 업로드 화면은 목록 순서대로 서버에 올리고, 성공한 결과를 같은 순서로 결과 화면에 넘긴다
         uploadPage = new UploadPage(navigator, Uploader.of(api), resultPage::showResults);
@@ -59,10 +81,12 @@ public class MainFrame extends JFrame {
         termsPage = new TermsPage(TermApi.of(api), Background.SWING);
         ocrPage = new OcrReviewPage(navigator);
 
-        addPage(Page.LOGIN, new LoginPage(() -> {
-            menuPanel.setVisible(true);
+        loginPage = new LoginPage(AuthApi.of(api), Background.SWING, username -> {
+            userLabel.setText("Signed in as " + username);
+            sidePanel.setVisible(true);
             showPage(Page.HOME);
-        }));
+        });
+        addPage(Page.LOGIN, loginPage);
         addPage(Page.HOME, new HomePage());
         addPage(Page.UPLOAD, uploadPage);
         addPage(Page.OCR, ocrPage);
@@ -73,7 +97,34 @@ public class MainFrame extends JFrame {
         add(contentPanel, BorderLayout.CENTER);
 
         // 로그인 전에는 메뉴를 숨긴다
-        menuPanel.setVisible(false);
+        sidePanel.setVisible(false);
+        showPage(Page.LOGIN);
+    }
+
+    /** 로그아웃: 서버에 알리고, 앞사람의 화면 내용을 지운 뒤 로그인 화면으로. 분석 중에는 막는다. */
+    private void logout() {
+        if (uploadPage.isRunning()) {
+            JOptionPane.showMessageDialog(this, "Please wait until the analysis finishes.",
+                    "Analysis in progress", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        logoutButton.setEnabled(false);
+        Background.SWING.run(() -> {
+            api.logout();
+            return null;
+        }, done -> backToLogin(null), error -> backToLogin(null));
+    }
+
+    /** 화면에 남은 결과·이력·파일 목록을 지우고 로그인 화면을 보여 준다. */
+    private void backToLogin(String message) {
+        resultPage.showResults(List.of());
+        historyPage.clear();
+        uploadPage.clearFiles();
+        ocrPage.setText("");
+        userLabel.setText("");
+        logoutButton.setEnabled(true);
+        sidePanel.setVisible(false);
+        loginPage.reset(message);
         showPage(Page.LOGIN);
     }
 

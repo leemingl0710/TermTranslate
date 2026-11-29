@@ -106,6 +106,16 @@ class HistoryPage extends JPanel {
         background.run(() -> api.list(query), this::showRows, e -> showStatus(e.getMessage(), true));
     }
 
+    /** 로그아웃할 때: 앞사람의 목록과 검색어를 지운다. */
+    void clear() {
+        searchField.setText("");
+        shown.clear();
+        historyPanel.removeAll();
+        historyPanel.revalidate();
+        historyPanel.repaint();
+        showStatus(" ", false);
+    }
+
     private void showRows(List<ResultSummary> rows) {
         shown.clear();
         shown.addAll(rows);
