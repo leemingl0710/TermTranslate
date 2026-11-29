@@ -457,18 +457,4 @@ class UploadPage extends JPanel {
         refreshFileList();
         showProgress(0, "Ready for analysis");
     }
-
-    List<File> getSelectedFiles() {
-        return new ArrayList<>(selectedFiles);
-    }
-
-    /** 고른 단원 이름. "Select Chapter" 그대로면 null. */
-    String getSelectedChapter() {
-        return chapterBox.getSelectedIndex() <= 0 ? null : (String) chapterBox.getSelectedItem();
-    }
-
-    void updateAnalysisProgress(int progress) {
-        analysisProgressBar.setValue(progress);
-        analysisProgressBar.setString("Analysis Progress: " + analysisProgressBar.getValue() + "%");
-    }
 }

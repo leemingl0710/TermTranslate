@@ -46,8 +46,4 @@ class OcrReviewPage extends JPanel {
     void setText(String text) {
         ocrTextArea.setText(text);
     }
-
-    String getText() {
-        return ocrTextArea.getText();
-    }
 }

@@ -4,7 +4,6 @@ import ui.ApiClient;
 
 import javax.swing.*;
 import java.awt.*;
-import java.io.File;
 import java.util.List;
 
 /**
@@ -13,8 +12,6 @@ import java.util.List;
  * <p>화면마다 클래스가 따로 있다:
  * LoginPage, HomePage, UploadPage, OcrReviewPage, ResultPage, HistoryPage, TermsPage, EvaluationPage.
  * 색·글꼴·버튼 모양은 Theme 에 모았다.
- *
- * <p>아래 public 메서드들은 백엔드(서버)와 연결할 때 쓰는 자리다.
  */
 public class MainFrame extends JFrame {
 
@@ -147,47 +144,6 @@ public class MainFrame extends JFrame {
             historyPage.refresh();
         } else if (page == Page.TERMS) {
             termsPage.refresh();
-        }
-    }
-
-    // ---------------- 백엔드 연동용 ----------------
-
-    public List<File> getSelectedFiles() {
-        return uploadPage.getSelectedFiles();
-    }
-
-    /** 고른 단원 이름. 고르지 않았으면 null. */
-    public String getSelectedChapter() {
-        return uploadPage.getSelectedChapter();
-    }
-
-    /** 추출된 글을 OCR 확인 화면에 넣고 그 화면으로 이동한다. 어느 스레드에서 불러도 된다. */
-    public void showOCRResult(String extractedText) {
-        SwingUtilities.invokeLater(() -> {
-            ocrPage.setText(extractedText);
-            showPage(Page.OCR);
-        });
-    }
-
-    /** OCR 확인 화면에서 사용자가 고친 글. */
-    public String getCorrectedOCRText() {
-        return ocrPage.getText();
-    }
-
-    /** 업로드 화면 진행률 표시 (0~100). 어느 스레드에서 불러도 된다. */
-    public void updateAnalysisProgress(int progress) {
-        SwingUtilities.invokeLater(() -> uploadPage.updateAnalysisProgress(progress));
-    }
-
-    /** 분석 실패 알림. Retry 를 누르면 retryAction 을 다시 실행한다. */
-    public void showAnalysisError(String errorMessage, Runnable retryAction) {
-        Object[] options = {"Retry", "Cancel"};
-        int choice = JOptionPane.showOptionDialog(this,
-                errorMessage + "\nWould you like to try again?",
-                "Analysis Failed", JOptionPane.YES_NO_OPTION, JOptionPane.ERROR_MESSAGE,
-                null, options, options[0]);
-        if (choice == 0 && retryAction != null) {
-            retryAction.run();
         }
     }
 
