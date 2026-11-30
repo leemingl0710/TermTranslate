@@ -150,4 +150,31 @@ class ResultPageTest {
             assertEquals(ChecklistPanel.NO_CHECKLIST, page.checklistPanel().countText());
         });
     }
+
+    @Test
+    void summaryAndTermsOpenAtTop() throws Exception {
+        onEdt(() -> {
+            StringBuilder longSummary = new StringBuilder("Unit summary first line.");
+            for (int i = 1; i <= 40; i++) {
+                longSummary.append("\n\nPage summaries line ").append(i);
+            }
+            List<ApiClient.Term> manyTerms = new java.util.ArrayList<>();
+            for (int i = 1; i <= 40; i++) {
+                manyTerms.add(new ApiClient.Term("용어" + i, "term" + i, "설명 " + i));
+            }
+            ApiClient.AnalysisResult longOne = new ApiClient.AnalysisResult(11, "long.pdf", null,
+                    List.of(PagedResultTest.item(1, "x")), null, null, longSummary.toString(), null, manyTerms);
+
+            ResultPage page = new ResultPage();
+            page.showResults(List.of(longOne, threePages()));
+            assertTrue(page.summaryTextValue().length() > 100);
+            assertEquals(0, page.summaryCaret(), "단원 요약은 맨 위부터");
+            assertEquals(0, page.termsCaret(), "주요 용어도 맨 위부터");
+
+            page.fileSelector().setSelectedIndex(1);
+            page.fileSelector().setSelectedIndex(0);
+            assertEquals(0, page.summaryCaret(), "파일을 바꿨다 돌아와도 맨 위");
+            assertEquals(0, page.termsCaret());
+        });
+    }
 }

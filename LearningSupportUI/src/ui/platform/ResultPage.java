@@ -210,6 +210,7 @@ class ResultPage extends JPanel {
         explanationArea.setText(EMPTY_TEXT);
         summaryArea.setText(EMPTY_TEXT);
         termsArea.setText(EMPTY_TEXT);
+        scrollToTop(summaryArea, termsArea);
         quizPanel.show(ExamContent.EMPTY);
         checklistPanel.show(List.of());
         updatePager();
@@ -221,6 +222,8 @@ class ResultPage extends JPanel {
         subtitleLabel.setText(displayName(result) + "  ·  " + current.pageCount() + " pages");
         summaryArea.setText(chapterSummary(current));
         termsArea.setText(orNotAvailable(current.termsText()));
+        // 글을 넣으면 커서가 글 끝으로 가서 탭이 맨 아래부터 보인다 → 맨 위로
+        scrollToTop(summaryArea, termsArea);
         ExamContent exam = ExamContent.parse(result == null ? null : result.examQuestions());
         quizPanel.show(exam);
         checklistPanel.show(exam.checklist());
@@ -278,6 +281,12 @@ class ResultPage extends JPanel {
         return (unit == null ? PagedResult.NOT_AVAILABLE : unit) + "\n\n" + concepts;
     }
 
+    private static void scrollToTop(JTextArea... areas) {
+        for (JTextArea a : areas) {
+            a.setCaretPosition(0);
+        }
+    }
+
     private static String orNotAvailable(String s) {
         return s == null || s.isBlank() ? PagedResult.NOT_AVAILABLE : s;
     }
@@ -315,6 +324,14 @@ class ResultPage extends JPanel {
 
     String termsTextValue() {
         return termsArea.getText();
+    }
+
+    int summaryCaret() {
+        return summaryArea.getCaretPosition();
+    }
+
+    int termsCaret() {
+        return termsArea.getCaretPosition();
     }
 
     QuizPanel quizPanel() {
