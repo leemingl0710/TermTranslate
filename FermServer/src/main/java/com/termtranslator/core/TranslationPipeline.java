@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
 /**
@@ -18,12 +19,40 @@ import java.util.stream.Collectors;
  *   페이지들 → 묶음(bundleSize 페이지)으로 나눔
  *   묶음마다: 사전 매칭 → [앞 묶음 요약 + 용어 + 본문] 으로 LLM 요청 → 번역/요약/연관/개념설명/묶음요약
  *   마지막: 묶음 요약들 + 단원 전체 용어 → 단원 요약 / 용어 목록 / 체크리스트 / 퀴즈
+ *
+ * LLM 이 응답하지 않을 때 끝없이 기다리지 않도록 두 가지로 멈춘다 (멈추면 남은 묶음은 실패로 기록):
+ *   - 묶음이 연속 maxConsecutiveFailures 번 실패하면 남은 묶음과 단원 요청을 건너뛴다 (LLM 이 죽은 것으로 봄)
+ *   - 전체 번역이 totalTimeoutMin 분을 넘으면 남은 묶음과 단원 요청을 건너뛴다.
+ *     진행 중인 요청도 남은 시간까지만 기다린다.
  */
 public final class TranslationPipeline {
 
-    public record Options(int bundleSize, double temperature, int maxTokens, String explainLanguage, int quizCount) {}
+    /**
+     * @param maxConsecutiveFailures 이만큼 연속으로 묶음이 실패하면 멈춤 (0 이하면 멈추지 않음)
+     * @param totalTimeoutMin        전체 번역 시간 상한(분) (0 이하면 상한 없음)
+     */
+    public record Options(int bundleSize, double temperature, int maxTokens, String explainLanguage, int quizCount,
+                          int maxConsecutiveFailures, int totalTimeoutMin) {
 
-    private final LlmClient client;
+        public static final int DEFAULT_MAX_CONSECUTIVE_FAILURES = 2;
+        public static final int DEFAULT_TOTAL_TIMEOUT_MIN = 20;
+
+        /** 멈춤 기준은 기본값 (연속 2번 실패, 20분) */
+        public Options(int bundleSize, double temperature, int maxTokens, String explainLanguage, int quizCount) {
+            this(bundleSize, temperature, maxTokens, explainLanguage, quizCount,
+                    DEFAULT_MAX_CONSECUTIVE_FAILURES, DEFAULT_TOTAL_TIMEOUT_MIN);
+        }
+    }
+
+    /** LLM 호출 한 번. 테스트에서는 가짜로 바꿔 끼운다. deadlineMillis 는 clock 과 같은 기준. */
+    @FunctionalInterface
+    interface Chat {
+        ChatResult chat(String model, List<Message> messages, double temperature, int maxTokens, long deadlineMillis)
+                throws java.io.IOException, InterruptedException;
+    }
+
+    private final Chat client;
+    private final LongSupplier clock;
     private final TermDictionary dictionary;
     private final Options opt;
     private final Consumer<String> logger;
@@ -34,7 +63,14 @@ public final class TranslationPipeline {
 
     /** logger: 진행 상황 한 줄씩 받을 곳 (콘솔 대신 화면에 보여 줄 때 사용) */
     public TranslationPipeline(LlmClient client, TermDictionary dictionary, Options options, Consumer<String> logger) {
+        this(client::chat, System::currentTimeMillis, dictionary, options, logger);
+    }
+
+    /** 테스트용: 가짜 LLM 과 시계(밀리초)를 넣는다. */
+    TranslationPipeline(Chat client, LongSupplier clock, TermDictionary dictionary, Options options,
+                        Consumer<String> logger) {
         this.client = client;
+        this.clock = clock;
         this.dictionary = dictionary;
         this.opt = options;
         this.logger = logger;
@@ -44,21 +80,43 @@ public final class TranslationPipeline {
         RunStats stats = new RunStats();
         List<BundleOutput> bundles = new ArrayList<>();
         String previousSummary = "";
+        long deadline = opt.totalTimeoutMin() > 0
+                ? clock.getAsLong() + opt.totalTimeoutMin() * 60_000L : Long.MAX_VALUE;
+        int totalBundles = (pages.size() + opt.bundleSize() - 1) / opt.bundleSize();
+        int consecutiveFailures = 0;
+        boolean stopped = false;
 
-        for (int i = 0; i < pages.size(); i += opt.bundleSize()) {
+        for (int i = 0, b = 0; i < pages.size(); i += opt.bundleSize(), b++) {
             List<Page> bundle = pages.subList(i, Math.min(i + opt.bundleSize(), pages.size()));
             List<Integer> numbers = bundle.stream().map(Page::number).toList();
             String text = bundle.stream().map(Page::text).collect(Collectors.joining("\n"));
             List<TermMatch> matched = dictionary.match(text);
 
+            if (!stopped && clock.getAsLong() >= deadline) {
+                stopped = true;
+                log(model, "번역 시간 상한(" + opt.totalTimeoutMin() + "분) 초과 → 남은 묶음 "
+                        + (totalBundles - b) + "개 건너뜀");
+            }
+            if (stopped) {
+                bundles.add(new BundleOutput(numbers, matched, null, true));
+                continue;
+            }
+
             log(model, "묶음 페이지 " + numbers + " 처리 중 (사전 용어 " + matched.size() + "개)");
             String prompt = PromptBuilder.bundlePrompt(bundle, matched, previousSummary, opt.explainLanguage());
-            BundleResult result = requestJson(model, prompt, BundleResult::fromJson, stats);
+            BundleResult result = requestJson(model, prompt, BundleResult::fromJson, stats, deadline);
 
             if (result == null) {
                 log(model, "  → 응답 실패, 이 묶음은 건너뜀");
                 bundles.add(new BundleOutput(numbers, matched, null, true));
+                consecutiveFailures++;
+                if (opt.maxConsecutiveFailures() > 0 && consecutiveFailures >= opt.maxConsecutiveFailures()) {
+                    // LLM 이 응답하지 않는 것으로 보고 남은 묶음과 단원 요청을 하지 않음
+                    stopped = true;
+                    log(model, "연속 " + consecutiveFailures + "번 실패 → 남은 묶음 " + (totalBundles - b - 1) + "개 건너뜀");
+                }
             } else {
+                consecutiveFailures = 0;
                 bundles.add(new BundleOutput(numbers, matched, result, false));
                 if (!result.bundleSummary().isBlank()) previousSummary = result.bundleSummary();
             }
@@ -72,26 +130,32 @@ public final class TranslationPipeline {
         List<TermMatch> unitTerms = dictionary.match(allText);
 
         UnitResult unit = null;
-        if (!summaries.isEmpty()) {
+        if (!summaries.isEmpty() && !stopped && clock.getAsLong() < deadline) {
             log(model, "단원 요약 · 용어 목록 · 체크리스트 · 퀴즈 생성 중");
             String prompt = PromptBuilder.unitPrompt(summaries, unitTerms, opt.explainLanguage(), opt.quizCount());
-            unit = requestJson(model, prompt, UnitResult::fromJson, stats);
+            unit = requestJson(model, prompt, UnitResult::fromJson, stats, deadline);
+        } else if (!summaries.isEmpty()) {
+            log(model, "번역을 중단해 단원 요약 · 체크리스트 · 퀴즈는 만들지 않음");
         }
         return new PipelineResult(model, opt.explainLanguage(), bundles, unit, stats);
     }
 
     /** JSON 응답 요청. 형식이 깨지면 한 번 다시 요청한다. 끝내 실패하면 null. */
-    private <T> T requestJson(String model, String userPrompt, Function<Map<String, Object>, T> mapper, RunStats stats)
-            throws InterruptedException {
+    private <T> T requestJson(String model, String userPrompt, Function<Map<String, Object>, T> mapper, RunStats stats,
+                              long deadline) throws InterruptedException {
         List<Message> messages = new ArrayList<>();
         messages.add(Message.system(PromptBuilder.SYSTEM));
         messages.add(Message.user(userPrompt));
         stats.jsonRequests++;
 
         for (int attempt = 1; attempt <= 2; attempt++) {
+            if (attempt > 1 && clock.getAsLong() >= deadline) {
+                log(model, "  → 번역 시간 상한이 지나 JSON 재요청은 하지 않음");
+                break;
+            }
             ChatResult res;
             try {
-                res = client.chat(model, messages, opt.temperature(), opt.maxTokens());
+                res = client.chat(model, messages, opt.temperature(), opt.maxTokens(), deadline);
             } catch (java.io.IOException e) {
                 log(model, "  → API 호출 실패: " + e.getMessage());
                 stats.jsonFailed++;

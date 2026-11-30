@@ -108,7 +108,11 @@ public final class LlmTranslator implements Translator {
                 Double.parseDouble(Config.get("LLM_TEMPERATURE", "0.2")),
                 Integer.parseInt(Config.get("LLM_MAX_TOKENS", "8192")),
                 Config.get("TRANSLATE_LANGUAGE", "English"),
-                Math.max(0, Integer.parseInt(Config.get("TRANSLATE_QUIZ_COUNT", "3"))));
+                Math.max(0, Integer.parseInt(Config.get("TRANSLATE_QUIZ_COUNT", "3"))),
+                Integer.parseInt(Config.get("LLM_MAX_CONSECUTIVE_FAILURES",
+                        String.valueOf(TranslationPipeline.Options.DEFAULT_MAX_CONSECUTIVE_FAILURES))),
+                Integer.parseInt(Config.get("LLM_TOTAL_TIMEOUT_MIN",
+                        String.valueOf(TranslationPipeline.Options.DEFAULT_TOTAL_TIMEOUT_MIN))));
         String dict = Config.get("TERM_DICT_PATH");
         return new LlmTranslator(client, model, options, dbTerms, dict == null ? null : Path.of(dict));
     }
@@ -117,6 +121,7 @@ public final class LlmTranslator implements Translator {
     public String describe() {
         return (client.isDemo() ? "데모 모드 ([DEMO] 가짜 문장)" : client.endpoint())
                 + " | 모델 " + model + " | 묶음 " + options.bundleSize() + "페이지 | 설명 언어 " + options.explainLanguage()
+                + " | 중단 기준 연속 " + options.maxConsecutiveFailures() + "번 실패 · " + options.totalTimeoutMin() + "분"
                 + (dictFile == null ? "" : " | 추가 사전 " + dictFile);
     }
 

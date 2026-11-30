@@ -131,6 +131,15 @@ public final class LlmClient {
 
     public ChatResult chat(String model, List<Message> messages, double temperature, int maxTokens)
             throws IOException, InterruptedException {
+        return chat(model, messages, temperature, maxTokens, Long.MAX_VALUE);
+    }
+
+    /**
+     * deadlineMillis (System.currentTimeMillis 기준) 까지만 기다린다.
+     * 각 시도의 대기 시간을 남은 시간으로 줄이고, 시간이 다 됐으면 새로 시도하지 않는다.
+     */
+    public ChatResult chat(String model, List<Message> messages, double temperature, int maxTokens, long deadlineMillis)
+            throws IOException, InterruptedException {
         if (demo) {
             long start = System.nanoTime();
             String content = DemoResponder.respond(messages);
@@ -154,15 +163,20 @@ public final class LlmClient {
         if (extraBody != null) body.putAll(extraBody);
 
         HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(endpoint()))
-                .timeout(timeout)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(Json.write(body), StandardCharsets.UTF_8));
         if (!apiKey.isBlank()) rb.header("Authorization", "Bearer " + apiKey);
-        HttpRequest request = rb.build();
 
         IOException lastError = null;
         for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
             waitForSlot();
+            long remainingMs = deadlineMillis == Long.MAX_VALUE ? Long.MAX_VALUE
+                    : deadlineMillis - System.currentTimeMillis();
+            if (remainingMs <= 0) {
+                throw lastError != null ? lastError : new IOException("번역 시간 상한을 넘어 LLM 요청을 보내지 않았습니다.");
+            }
+            Duration attemptTimeout = remainingMs < timeout.toMillis() ? Duration.ofMillis(remainingMs) : timeout;
+            HttpRequest request = rb.copy().timeout(attemptTimeout).build();
             long backoffMs = 2000L * attempt;
             long start = System.nanoTime();
             try {
