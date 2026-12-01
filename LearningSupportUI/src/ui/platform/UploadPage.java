@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * 강의자료 업로드 화면: 단원 선택·생성, 파일 목록, 분석 진행률.
+ * 강의자료 업로드 화면: 파일 목록, 분석 진행률.
  *
  * <p>Analyze 를 누르면 목록에 보이는 순서 그대로 파일을 하나씩 서버에 올린다(BatchUploader).
  * 목록의 각 줄에 "1. a.pdf — 완료" 처럼 순번과 상태를 보여 준다.
@@ -35,10 +35,8 @@ class UploadPage extends JPanel {
     /** 고른 순서 = 목록 순서 = 처리 순서. fileStatuses 와 같은 인덱스를 쓴다. */
     private final List<File> selectedFiles = new ArrayList<>();
     private final List<String> fileStatuses = new ArrayList<>();
-    private final List<String> chapters = new ArrayList<>();
     private final DefaultListModel<String> fileModel = new DefaultListModel<>();
     private final JList<String> fileList = new JList<>(fileModel);
-    private final JComboBox<String> chapterBox = new JComboBox<>();
     private final JProgressBar analysisProgressBar = new JProgressBar(0, 100);
 
     private JButton selectButton;
@@ -70,26 +68,8 @@ class UploadPage extends JPanel {
     // ---------------- 화면 구성 ----------------
 
     private JPanel createHeader() {
-        chapterBox.addItem("Select Chapter");
-        chapterBox.setPreferredSize(new Dimension(250, 35));
-        chapterBox.setFont(Theme.koreanFont(14));
-
-        JButton chapterButton = Theme.button("Create Chapter", 13, null);
-        chapterButton.addActionListener(e -> createChapter());
-
-        JPanel chapterPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 5));
-        chapterPanel.setBackground(Theme.BACKGROUND);
-        chapterPanel.add(new JLabel("Chapter:"));
-        chapterPanel.add(chapterBox);
-        chapterPanel.add(chapterButton);
-
-        JPanel headerPanel = new JPanel(new BorderLayout(5, 10));
-        headerPanel.setBackground(Theme.BACKGROUND);
-        headerPanel.add(Theme.header("Upload Learning Materials", 26,
-                "Select your lecture materials (PDF, PPT, PPTX, or photos: PNG, JPG). They are analyzed in list order.", 14),
-                BorderLayout.NORTH);
-        headerPanel.add(chapterPanel, BorderLayout.SOUTH);
-        return headerPanel;
+        return Theme.header("Upload Learning Materials", 26,
+                "Select your lecture materials (PDF, PPT, PPTX, or photos: PNG, JPG). They are analyzed in list order.", 14);
     }
 
     private JScrollPane createFileList() {
@@ -108,21 +88,19 @@ class UploadPage extends JPanel {
     }
 
     private JPanel createBottom() {
-        // 버튼 다섯 개가 한 줄을 똑같이 나눠 쓴다 (창이 좁아도 줄이 넘어가 잘리지 않게)
+        // 버튼 네 개가 한 줄을 똑같이 나눠 쓴다 (창이 좁아도 줄이 넘어가 잘리지 않게)
         Dimension size = new Dimension(0, 42);
         selectButton = Theme.button("Select Files", 13, size);
         removeButton = Theme.button("Remove", 13, size);
-        JButton ocrButton = Theme.button("OCR Review", 13, size);
         analyzeButton = Theme.button("Analyze", 13, size);
         retryButton = Theme.button("Retry Failed", 13, size);
         retryButton.setEnabled(false);
 
-        JPanel buttonPanel = new JPanel(new GridLayout(1, 5, 10, 0));
+        JPanel buttonPanel = new JPanel(new GridLayout(1, 4, 10, 0));
         buttonPanel.setBorder(BorderFactory.createEmptyBorder(10, 0, 10, 0));
         buttonPanel.setBackground(Theme.BACKGROUND);
         buttonPanel.add(selectButton);
         buttonPanel.add(removeButton);
-        buttonPanel.add(ocrButton);
         buttonPanel.add(analyzeButton);
         buttonPanel.add(retryButton);
 
@@ -133,7 +111,6 @@ class UploadPage extends JPanel {
         analysisProgressBar.setForeground(Theme.PRIMARY);
         analysisProgressBar.setPreferredSize(new Dimension(500, 25));
 
-        ocrButton.addActionListener(e -> navigator.show(Page.OCR));
         selectButton.addActionListener(e -> selectFiles());
         removeButton.addActionListener(e -> removeSelectedFile());
         analyzeButton.addActionListener(e -> analyze());
@@ -415,27 +392,6 @@ class UploadPage extends JPanel {
             summary.append("\n\nRetry Failed 를 누르면 실패한 ").append(retryable).append("개만 다시 분석합니다.");
         }
         return summary.toString();
-    }
-
-    private void createChapter() {
-        String chapterName = JOptionPane.showInputDialog(this, "Enter a chapter name:",
-                "Create Chapter", JOptionPane.PLAIN_MESSAGE);
-        if (chapterName == null) {
-            return;
-        }
-        chapterName = chapterName.trim();
-        if (chapterName.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Please enter a chapter name.");
-            return;
-        }
-        if (chapters.contains(chapterName)) {
-            JOptionPane.showMessageDialog(this, "This chapter already exists.");
-            return;
-        }
-        chapters.add(chapterName);
-        chapterBox.addItem(chapterName);
-        chapterBox.setSelectedItem(chapterName);
-        JOptionPane.showMessageDialog(this, "Chapter created: " + chapterName);
     }
 
     // ---------------- 백엔드 연동용 ----------------

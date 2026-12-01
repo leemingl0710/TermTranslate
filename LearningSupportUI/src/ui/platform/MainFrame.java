@@ -10,7 +10,7 @@ import java.util.List;
  * 학습지원 플랫폼 새 화면의 창. 왼쪽 메뉴 + 가운데 화면(CardLayout).
  *
  * <p>화면마다 클래스가 따로 있다:
- * LoginPage, HomePage, UploadPage, OcrReviewPage, ResultPage, HistoryPage, TermsPage, EvaluationPage.
+ * LoginPage, HomePage, UploadPage, ResultPage, HistoryPage, TermsPage, EvaluationPage.
  * 색·글꼴·버튼 모양은 Theme 에 모았다.
  */
 public class MainFrame extends JFrame {
@@ -26,7 +26,6 @@ public class MainFrame extends JFrame {
     private final LoginPage loginPage;
 
     private final UploadPage uploadPage;
-    private final OcrReviewPage ocrPage;
     private final ResultPage resultPage;
     private final HistoryPage historyPage;
     private final TermsPage termsPage;
@@ -78,7 +77,6 @@ public class MainFrame extends JFrame {
         // 이력: 서버에 저장된 결과 목록. View 를 누르면 그 결과를 결과 화면에서 본다
         historyPage = new HistoryPage(navigator, HistoryApi.of(api), resultPage::showResults, Background.SWING);
         termsPage = new TermsPage(TermApi.of(api), Background.SWING);
-        ocrPage = new OcrReviewPage(navigator);
 
         loginPage = new LoginPage(AuthApi.of(api), Background.SWING, username -> {
             // 관리자면 표시 (용어 사전을 고칠 수 있음)
@@ -89,7 +87,6 @@ public class MainFrame extends JFrame {
         addPage(Page.LOGIN, loginPage);
         addPage(Page.HOME, new HomePage());
         addPage(Page.UPLOAD, uploadPage);
-        addPage(Page.OCR, ocrPage);
         addPage(Page.RESULT, resultPage);
         addPage(Page.HISTORY, historyPage);
         addPage(Page.TERMS, termsPage);
@@ -120,7 +117,6 @@ public class MainFrame extends JFrame {
         resultPage.showResults(List.of());
         historyPage.clear();
         uploadPage.clearFiles();
-        ocrPage.setText("");
         userLabel.setText("");
         logoutButton.setEnabled(true);
         sidePanel.setVisible(false);
