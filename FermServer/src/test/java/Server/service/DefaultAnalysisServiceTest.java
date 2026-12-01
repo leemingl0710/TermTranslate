@@ -2,12 +2,21 @@ package Server.service;
 
 import Server.extract.ExtractionException;
 import Server.extract.Item;
+import Server.translate.Translation;
+import Server.translate.Translator;
+import Server.usage.ApiPrices;
+import Server.usage.ApiUsageLogger;
+import Server.usage.UsageSession;
+import com.termtranslator.core.TranslationPipeline;
+import com.termtranslator.llm.LlmClient;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
+import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
@@ -84,5 +93,50 @@ class DefaultAnalysisServiceTest {
         assertThrows(ExtractionException.class, () -> service.analyze(1, "../../etc/evil.pdf", upload));
         assertTrue(seen[0].toAbsolutePath().normalize().startsWith(uploads.toAbsolutePath().normalize()));
         assertEquals("upload.._.._etc_evil.pdf", seen[0].getFileName().toString());
+    }
+
+    @Test
+    void usageSessionGoesToTranslatorAndStaysUnlinkedWhenSaveFails(@TempDir Path tmp) throws Exception {
+        List<String> events = new ArrayList<>();
+        ApiUsageLogger log = new ApiUsageLogger() {
+            @Override
+            public long start(Integer userId, String requestType, String requestedModel) {
+                events.add("start " + userId + " " + requestType);
+                return 1;
+            }
+
+            @Override
+            public void finish(long logId, String status, String model, LlmClient.Usage usage, BigDecimal cost) {
+                events.add("finish " + status);
+            }
+
+            @Override
+            public void attachDocument(List<Long> logIds, int documentId) {
+                events.add("attach " + documentId);
+            }
+        };
+        Translator translator = new Translator() {
+            @Override
+            public Translation translate(String fileName, List<Item> items) {
+                throw new AssertionError("사용량 기록을 받는 메서드를 불러야 함");
+            }
+
+            @Override
+            public Translation translate(String fileName, List<Item> items, TranslationPipeline.CallListeners usage) {
+                usage.forRequest("TRANSLATE_BUNDLE").started("m").finished("SUCCESS", "m", LlmClient.Usage.UNKNOWN);
+                return Translation.empty();
+            }
+        };
+        DefaultAnalysisService service = new DefaultAnalysisService(
+                file -> List.of(new Item("a.pdf", "pdf", 1, Item.Origin.TEXT, "응력", List.of(), null)),
+                () -> {
+                    throw new SQLException("DB 없음 (테스트)");
+                },
+                tmp.resolve("uploads"), translator, userId -> new UsageSession(log, ApiPrices.NONE, userId));
+
+        Path upload = Files.writeString(tmp.resolve("part"), "%PDF");
+        assertThrows(SQLException.class, () -> service.analyze(5, "a.pdf", upload));
+        assertEquals(List.of("start 5 TRANSLATE_BUNDLE", "finish SUCCESS"), events,
+                "저장하지 못하면 문서 번호를 채우지 않음 (document_id NULL 로 남음)");
     }
 }

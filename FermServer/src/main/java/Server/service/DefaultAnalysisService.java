@@ -8,6 +8,7 @@ import Server.extract.Item;
 import Server.extract.TextExtractor;
 import Server.translate.Translation;
 import Server.translate.Translator;
+import Server.usage.UsageSession;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -24,6 +25,7 @@ import java.sql.Savepoint;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.IntFunction;
 
 /**
  * 업로드 처리 순서.
@@ -53,6 +55,8 @@ public final class DefaultAnalysisService implements AnalysisService {
     private final ConnectionFactory db;
     private final Path uploadDir;
     private final Translator translator;
+    /** 사용자 번호 → 이번 업로드의 LLM 사용량 기록 (api_logs). null 이면 기록하지 않음 */
+    private final IntFunction<UsageSession> usage;
 
     /** 번역 없이 (3단계를 건너뛰고) 추출 결과만 저장한다. */
     public DefaultAnalysisService(TextExtractor extractor, ConnectionFactory db, Path uploadDir) {
@@ -62,6 +66,13 @@ public final class DefaultAnalysisService implements AnalysisService {
     /** @param translator 3단계 번역·요약. null 이면 건너뛴다. */
     public DefaultAnalysisService(TextExtractor extractor, ConnectionFactory db,
                                   Path uploadDir, Translator translator) {
+        this(extractor, db, uploadDir, translator, null);
+    }
+
+    /** @param usage 사용자 번호 → LLM 사용량 기록 (null 이면 기록하지 않음) */
+    public DefaultAnalysisService(TextExtractor extractor, ConnectionFactory db,
+                                  Path uploadDir, Translator translator, IntFunction<UsageSession> usage) {
+        this.usage = usage;
         this.extractor = extractor;
         this.db = db;
         this.uploadDir = uploadDir.toAbsolutePath().normalize();
@@ -91,7 +102,8 @@ public final class DefaultAnalysisService implements AnalysisService {
             List<Item> items = extractor.extract(saved);
 
             // 3. 번역·요약·개념·시험 문제·용어. DB 를 열기 전에 끝낸다 (LLM 을 기다리는 동안 연결을 잡고 있지 않도록).
-            Translation translation = translate(originalName, items);
+            UsageSession session = usage == null ? null : usage.apply(userId);
+            Translation translation = translate(originalName, items, session);
 
             // 4. 한 트랜잭션으로 저장
             try (Connection conn = db.open()) {
@@ -104,6 +116,9 @@ public final class DefaultAnalysisService implements AnalysisService {
                     AnalysisResultDao.linkTerms(conn, resultId, saveTerms(conn, translation.terms()));
                     conn.commit();
                     stored = true;
+                    if (session != null) {
+                        session.attachDocument(documentId);   // 실패해도 콘솔에만 찍힌다
+                    }
                     // 5. 결과
                     return new UploadResult(resultId, documentId, originalName, items.size());
                 } catch (SQLException | RuntimeException e) {
@@ -187,12 +202,12 @@ public final class DefaultAnalysisService implements AnalysisService {
     }
 
     /** 3단계. 번역기가 없거나 실패하면 빈 결과 (번역 오류로 업로드 전체가 실패하지 않게 한다). */
-    private Translation translate(String fileName, List<Item> items) {
+    private Translation translate(String fileName, List<Item> items, UsageSession session) {
         if (translator == null || items.isEmpty()) {
             return Translation.empty();
         }
         try {
-            Translation t = translator.translate(fileName, items);
+            Translation t = translator.translate(fileName, items, session);
             return t == null ? Translation.empty() : t;
         } catch (RuntimeException e) {
             System.out.println("[번역 " + fileName + "] 실패, 추출 결과만 저장합니다: " + e);

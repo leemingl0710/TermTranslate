@@ -22,6 +22,10 @@ import Server.service.TermException;
 import Server.service.TermService;
 import Server.service.UploadResult;
 import Server.translate.LlmTranslator;
+import Server.usage.ApiPrices;
+import Server.usage.ApiUsageLogger;
+import Server.usage.DbApiUsageLogger;
+import Server.usage.UsageSession;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.sun.net.httpserver.HttpExchange;
@@ -128,8 +132,12 @@ public final class ApiServer {
                 return TermDao.loadAll(conn);
             }
         });
+        // LLM 사용량 기록 (api_logs, db/migrations/004_api_logs.sql). 단가는 .env 의 LLM_PRICE_*_PER_M
+        ApiPrices prices = ApiPrices.from(com.termtranslator.Config::get);
+        ApiUsageLogger usageLog = new DbApiUsageLogger(DBConnection::getConnection);
         AnalysisService service = new DefaultAnalysisService(
-                extractor, DBConnection::getConnection, uploadDir, translator);
+                extractor, DBConnection::getConnection, uploadDir, translator,
+                userId -> new UsageSession(usageLog, prices, userId));
         TermService terms = new DefaultTermService(DBConnection::getConnection);
         AuthService auth = new DefaultAuthService(DBConnection::getConnection,
                 new TokenStore(Duration.ofHours(tokenHours)));
@@ -142,6 +150,9 @@ public final class ApiServer {
         System.out.println("  글자 추출: " + extractorInfo);
         System.out.println("  번역: " + (translator == null
                 ? "꺼짐 (.env 의 LLM_BASE_URL 이 비어 있음 → 추출 결과만 저장)" : translator.describe()));
+        if (translator != null) {
+            System.out.println("  LLM 사용량 기록: api_logs (예상 비용 " + prices + ")");
+        }
         Runtime.getRuntime().addShutdownHook(new Thread(() -> server.stop(1)));
     }
 

@@ -53,7 +53,7 @@ class TranslationPipelineLimitTest {
 
     @Test
     void normalRunIsUnaffected() throws Exception {
-        PipelineResult r = pipeline((m, msgs, t, max, deadline) -> {
+        PipelineResult r = pipeline((m, msgs, t, max, deadline, type) -> {
             calls++;
             return ok(msgs.get(1).content());
         }, options(2, 20)).run("m", pages(5));
@@ -64,7 +64,7 @@ class TranslationPipelineLimitTest {
 
     @Test
     void consecutiveFailuresStopFurtherCalls() throws Exception {
-        PipelineResult r = pipeline((m, msgs, t, max, deadline) -> {
+        PipelineResult r = pipeline((m, msgs, t, max, deadline, type) -> {
             calls++;
             throw new IOException("서버에 연결할 수 없음");
         }, options(2, 20)).run("m", pages(10));
@@ -77,7 +77,7 @@ class TranslationPipelineLimitTest {
 
     @Test
     void oneFailureBetweenSuccessesDoesNotStop() throws Exception {
-        PipelineResult r = pipeline((m, msgs, t, max, deadline) -> {
+        PipelineResult r = pipeline((m, msgs, t, max, deadline, type) -> {
             calls++;
             if (calls == 2 || calls == 4) {
                 throw new IOException("일시 오류");
@@ -92,7 +92,7 @@ class TranslationPipelineLimitTest {
     @Test
     void deadlineStopsFurtherBundles() throws Exception {
         List<Long> deadlines = new ArrayList<>();
-        PipelineResult r = pipeline((m, msgs, t, max, deadline) -> {
+        PipelineResult r = pipeline((m, msgs, t, max, deadline, type) -> {
             calls++;
             deadlines.add(deadline);
             now.addAndGet(8 * 60_000L);           // 묶음 하나에 8분 걸림
@@ -109,7 +109,7 @@ class TranslationPipelineLimitTest {
     @Test
     void zeroMeansNoLimit() throws Exception {
         List<Long> deadlines = new ArrayList<>();
-        PipelineResult r = pipeline((m, msgs, t, max, deadline) -> {
+        PipelineResult r = pipeline((m, msgs, t, max, deadline, type) -> {
             calls++;
             deadlines.add(deadline);
             now.addAndGet(60 * 60_000L);

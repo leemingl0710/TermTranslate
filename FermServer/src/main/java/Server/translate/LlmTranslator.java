@@ -57,6 +57,8 @@ import java.util.stream.Collectors;
  *   <li>TRANSLATE_DEMO=true — LLM 없이 [DEMO] 가짜 문장으로 흐름만 확인 (공용 DB 에 저장되니 주의)</li>
  *   <li>LLM_RATE_LIMIT_PER_MIN — API 키의 분당 요청 한도 (예: 30). 요청 사이를 띄워 한도를 넘지 않게 한다</li>
  *   <li>그 밖에 LLM_JSON_MODE, LLM_EXTRA_BODY, LLM_TEMPERATURE, LLM_MAX_TOKENS, LLM_TIMEOUT_SEC</li>
+ *   <li>LLM_PRICE_INPUT_PER_M, LLM_PRICE_CACHED_INPUT_PER_M, LLM_PRICE_OUTPUT_PER_M — 사용량 기록(api_logs)의
+ *       예상 비용 단가 (USD, 100만 토큰당, {@link Server.usage.ApiPrices})</li>
  * </ul>
  */
 public final class LlmTranslator implements Translator {
@@ -127,6 +129,12 @@ public final class LlmTranslator implements Translator {
 
     @Override
     public Translation translate(String fileName, List<Item> items) {
+        return translate(fileName, items, null);
+    }
+
+    /** usage: LLM HTTP 요청마다 사용량 기록 (api_logs). 데모 모드는 요청을 보내지 않으므로 기록도 없다. */
+    @Override
+    public Translation translate(String fileName, List<Item> items, TranslationPipeline.CallListeners usage) {
         List<Page> pages = toPages(items);
         if (pages.isEmpty()) {
             return Translation.empty();
@@ -144,7 +152,7 @@ public final class LlmTranslator implements Translator {
                 }
             }
             TranslationPipeline pipeline = new TranslationPipeline(client, dictionary, options,
-                    line -> System.out.println(tag + line));
+                    line -> System.out.println(tag + line), usage);
             PipelineResult result = pipeline.run(model, pages);
             EvalResult eval = Evaluator.evaluate(result, pages, dictionary);
             List<String> known = dictionary.terms().stream().map(Models.Term::ko).toList();

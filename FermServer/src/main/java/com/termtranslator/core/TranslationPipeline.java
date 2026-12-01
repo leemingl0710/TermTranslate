@@ -44,10 +44,22 @@ public final class TranslationPipeline {
         }
     }
 
+    /** 요청 종류 (사용량 기록에 남는 이름). JSON 형식 오류로 다시 요청하면 뒤에 RETRY_SUFFIX 가 붙는다 */
+    public static final String REQUEST_BUNDLE = "TRANSLATE_BUNDLE";
+    public static final String REQUEST_UNIT = "UNIT_SUMMARY";
+    public static final String RETRY_SUFFIX = "_JSON_RETRY";
+
+    /** 요청 종류마다 LLM HTTP 요청을 알려 줄 곳 (사용량 기록용). null 을 돌려주면 알리지 않는다 */
+    @FunctionalInterface
+    public interface CallListeners {
+        LlmClient.CallListener forRequest(String requestType);
+    }
+
     /** LLM 호출 한 번. 테스트에서는 가짜로 바꿔 끼운다. deadlineMillis 는 clock 과 같은 기준. */
     @FunctionalInterface
     interface Chat {
-        ChatResult chat(String model, List<Message> messages, double temperature, int maxTokens, long deadlineMillis)
+        ChatResult chat(String model, List<Message> messages, double temperature, int maxTokens, long deadlineMillis,
+                        String requestType)
                 throws java.io.IOException, InterruptedException;
     }
 
@@ -63,7 +75,15 @@ public final class TranslationPipeline {
 
     /** logger: 진행 상황 한 줄씩 받을 곳 (콘솔 대신 화면에 보여 줄 때 사용) */
     public TranslationPipeline(LlmClient client, TermDictionary dictionary, Options options, Consumer<String> logger) {
-        this(client::chat, System::currentTimeMillis, dictionary, options, logger);
+        this(client, dictionary, options, logger, null);
+    }
+
+    /** listeners: 요청 종류별 사용량 기록 (null 이면 기록하지 않음) */
+    public TranslationPipeline(LlmClient client, TermDictionary dictionary, Options options, Consumer<String> logger,
+                               CallListeners listeners) {
+        this((model, messages, temperature, maxTokens, deadline, type) -> client.chat(model, messages, temperature,
+                        maxTokens, deadline, listeners == null ? null : listeners.forRequest(type)),
+                System::currentTimeMillis, dictionary, options, logger);
     }
 
     /** 테스트용: 가짜 LLM 과 시계(밀리초)를 넣는다. */
@@ -104,7 +124,7 @@ public final class TranslationPipeline {
 
             log(model, "묶음 페이지 " + numbers + " 처리 중 (사전 용어 " + matched.size() + "개)");
             String prompt = PromptBuilder.bundlePrompt(bundle, matched, previousSummary, opt.explainLanguage());
-            BundleResult result = requestJson(model, prompt, BundleResult::fromJson, stats, deadline);
+            BundleResult result = requestJson(model, REQUEST_BUNDLE, prompt, BundleResult::fromJson, stats, deadline);
 
             if (result == null) {
                 log(model, "  → 응답 실패, 이 묶음은 건너뜀");
@@ -133,7 +153,7 @@ public final class TranslationPipeline {
         if (!summaries.isEmpty() && !stopped && clock.getAsLong() < deadline) {
             log(model, "단원 요약 · 용어 목록 · 체크리스트 · 퀴즈 생성 중");
             String prompt = PromptBuilder.unitPrompt(summaries, unitTerms, opt.explainLanguage(), opt.quizCount());
-            unit = requestJson(model, prompt, UnitResult::fromJson, stats, deadline);
+            unit = requestJson(model, REQUEST_UNIT, prompt, UnitResult::fromJson, stats, deadline);
         } else if (!summaries.isEmpty()) {
             log(model, "번역을 중단해 단원 요약 · 체크리스트 · 퀴즈는 만들지 않음");
         }
@@ -141,7 +161,7 @@ public final class TranslationPipeline {
     }
 
     /** JSON 응답 요청. 형식이 깨지면 한 번 다시 요청한다. 끝내 실패하면 null. */
-    private <T> T requestJson(String model, String userPrompt, Function<Map<String, Object>, T> mapper, RunStats stats,
+    private <T> T requestJson(String model, String requestType, String userPrompt, Function<Map<String, Object>, T> mapper, RunStats stats,
                               long deadline) throws InterruptedException {
         List<Message> messages = new ArrayList<>();
         messages.add(Message.system(PromptBuilder.SYSTEM));
@@ -155,7 +175,8 @@ public final class TranslationPipeline {
             }
             ChatResult res;
             try {
-                res = client.chat(model, messages, opt.temperature(), opt.maxTokens(), deadline);
+                res = client.chat(model, messages, opt.temperature(), opt.maxTokens(), deadline,
+                        attempt == 1 ? requestType : requestType + RETRY_SUFFIX);
             } catch (java.io.IOException e) {
                 log(model, "  → API 호출 실패: " + e.getMessage());
                 stats.jsonFailed++;

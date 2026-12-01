@@ -111,6 +111,46 @@
 - 결과 카드에는 앞부분만 보이고, 카드 오른쪽 위 **View all** 로 전체 내용을 본다.
 - 서버 콘솔에 묶음별 진행 상황과 용어 일치율이 찍힌다 (`[번역 파일이름] ...`).
 
+## LLM 사용량 기록 (api_logs)
+번역할 때 **실제로 LLM 서버에 보낸 HTTP 요청마다** `api_logs` 에 한 행을 남긴다 (`Server.usage.UsageSession`).
+요청 직전에 `STARTED` 로 넣고, 끝나면 같은 행을 응답 모델 이름 · 토큰 수 · 예상 비용 · 상태로 바꾼다.
+**DB 에 `db/migrations/004_api_logs.sql` 을 먼저 적용해야 한다** (Neon SQL Editor, 소유자 계정으로 한 번).
+적용 전에는 기록만 실패하고(서버 콘솔에 `[사용량] ...` 이 찍힘) 분석은 그대로 된다.
+
+| 칸 | 내용 |
+|---|---|
+| `user_id` | 업로드한 사용자 (사용자를 지우면 NULL) |
+| `document_id` | 분석한 문서. 분석 결과를 저장한 뒤 채운다. 저장에 실패했거나 이력을 지우면(`DELETE /results/{id}`) NULL, 사용량 행은 남는다 |
+| `request_type` | `TRANSLATE_BUNDLE`(묶음 번역) · `UNIT_SUMMARY`(단원 요약 · 퀴즈). JSON 형식 오류로 다시 물으면 뒤에 `_JSON_RETRY` |
+| `status` | `STARTED`(진행 중이거나 서버가 도중에 꺼짐) · `SUCCESS` · `TIMEOUT` · `CONNECT_ERROR` · `HTTP_429` 같은 `HTTP_코드` · `INVALID_RESPONSE` · `INTERRUPTED` · `ERROR` |
+| `model` | 응답에 적힌 모델 이름 (없으면 요청한 모델) |
+| `input_tokens` · `cached_input_tokens` · `output_tokens` | 응답 `usage` 의 `prompt_tokens` · `prompt_tokens_details.cached_tokens` · `completion_tokens`. 서버가 주지 않으면 NULL |
+| `estimated_cost_usd` | 예상 비용 = (입력 − 캐시 입력) × 입력 단가 + 캐시 입력 × 캐시 단가 + 출력 × 출력 단가 (100만 토큰당) |
+
+- 429 · 5xx · 시간 초과로 다시 시도한 요청도 각각 한 행이다. 모델 목록 확인(`GET /models`)은 남기지 않는다. `TRANSLATE_DEMO=true` 는 요청을 보내지 않으므로 기록도 없다.
+- **단가**: 내부 LLM 서버라 정해진 가격이 없어 `.env` 의 `LLM_PRICE_INPUT_PER_M` · `LLM_PRICE_CACHED_INPUT_PER_M` · `LLM_PRICE_OUTPUT_PER_M` (USD, 100만 토큰당) 로 받는다.
+  입력 · 출력 단가가 비어 있거나 입력 · 출력 토큰 수를 모르면 비용은 NULL. 캐시 토큰 수를 주지 않는 서버(vLLM 등)는 캐시 0 으로, 캐시 단가가 비어 있으면 일반 입력 단가로 계산한다.
+  실제 청구액이 아니라 토큰으로 계산한 추정치다.
+- 기록은 요청마다 DB 에 짧게 연결해서 하고, 실패해도 콘솔에만 찍고 번역은 계속한다.
+
+최근 사용량 보기 (Neon SQL Editor):
+```sql
+SELECT l.created_at, u.username, d.file_name, l.request_type, l.status, l.model,
+       l.input_tokens, l.cached_input_tokens, l.output_tokens, l.estimated_cost_usd
+FROM api_logs l
+LEFT JOIN users u ON u.user_id = l.user_id
+LEFT JOIN documents d ON d.document_id = l.document_id
+ORDER BY l.log_id DESC
+LIMIT 50;
+
+-- 최근 7일 사용자별 합계
+SELECT u.username, count(*) AS requests, sum(l.input_tokens) AS input_tokens,
+       sum(l.output_tokens) AS output_tokens, sum(l.estimated_cost_usd) AS cost_usd
+FROM api_logs l LEFT JOIN users u ON u.user_id = l.user_id
+WHERE l.created_at > now() - interval '7 days'
+GROUP BY u.username ORDER BY requests DESC;
+```
+
 ## 현재 상태
 - 로그인: 앱에서 가입 · 로그인 · 로그아웃. 사용자마다 자기 업로드 · 이력 · 결과만 보인다.
   로그인 전에 올린 자료는 모두 `admin` 계정 것이다 (개발자는 `Server.tools.CreateUser` 로도 사용자를 만들 수 있음)
