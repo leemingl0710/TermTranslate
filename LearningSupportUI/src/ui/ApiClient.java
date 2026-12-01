@@ -56,11 +56,21 @@ public final class ApiClient {
         }
     }
 
-    /** 로그인·회원가입 응답. */
+    /** 로그인·회원가입 응답. role 은 "USER" 또는 "ADMIN" (예전 서버라 없으면 null → 일반 사용자). */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record LoginResult(
             @JsonProperty("token") String token,
-            @JsonProperty("username") String username) {
+            @JsonProperty("username") String username,
+            @JsonProperty("role") String role) {
+
+        public LoginResult(String token, String username) {
+            this(token, username, null);
+        }
+
+        /** 용어 사전을 추가·수정·삭제·승인할 수 있는 관리자인지. */
+        public boolean isAdmin() {
+            return "ADMIN".equalsIgnoreCase(role);
+        }
     }
 
     /** POST /documents 응답. */
@@ -156,6 +166,8 @@ public final class ApiClient {
     /** 로그인 토큰. 로그인 전·로그아웃 뒤에는 null. 여러 스레드에서 읽는다. */
     private volatile String token;
     private volatile String username;
+    /** 로그인할 때 받은 권한이 관리자인지. 화면을 맞추는 데만 쓰고, 실제 허락은 서버가 매번 확인한다. */
+    private volatile boolean admin;
     private volatile Runnable onLoginRequired = () -> { };
 
     public ApiClient(String baseUrl) {
@@ -199,6 +211,7 @@ public final class ApiClient {
         String old = token;
         token = null;
         username = null;
+        admin = false;
         if (old == null) {
             return;
         }
@@ -224,6 +237,11 @@ public final class ApiClient {
         return username;
     }
 
+    /** 로그인할 때 서버가 관리자(ADMIN)라고 알려 줬는지. 로그인 전이면 false. */
+    public boolean isAdmin() {
+        return admin;
+    }
+
     /** 서버가 "다시 로그인하세요"(401 LOGIN_REQUIRED) 라고 할 때 할 일. 요청한 작업 스레드에서 불린다. */
     public void setOnLoginRequired(Runnable action) {
         onLoginRequired = action == null ? () -> { } : action;
@@ -232,6 +250,7 @@ public final class ApiClient {
     private LoginResult remember(LoginResult r) {
         token = r.token();
         username = r.username();
+        admin = r.isAdmin();
         return r;
     }
 
@@ -402,6 +421,7 @@ public final class ApiClient {
                 // 토큰이 만료됐거나 서버가 다시 켜짐 → 로그인 화면으로
                 token = null;
                 username = null;
+                admin = false;
                 onLoginRequired.run();
             }
             throw e;

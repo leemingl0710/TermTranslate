@@ -36,6 +36,20 @@ class DefaultAuthServiceTest {
     }
 
     @Test
+    void roleFromDbValue() {
+        assertEquals(Role.ADMIN, Role.of("ADMIN"));
+        assertEquals(Role.ADMIN, Role.of(" admin "));
+        assertEquals(Role.USER, Role.of("USER"));
+        assertEquals(Role.USER, Role.of(null), "값이 없으면 권한이 적은 쪽");
+        assertEquals(Role.USER, Role.of("superuser"), "모르는 값도 USER");
+    }
+
+    @Test
+    void sessionWithoutRoleIsUser() {
+        assertEquals(Role.USER, new Session("t", new User(1, "a")).role());
+    }
+
+    @Test
     void emptyLoginIsRejectedWithSameMessage() {
         AuthException e = assertThrows(AuthException.class, () -> service.login("  ", "password1"));
         assertEquals(AuthException.INVALID_LOGIN, e.getType());

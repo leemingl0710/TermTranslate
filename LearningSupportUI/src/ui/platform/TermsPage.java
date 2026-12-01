@@ -1,5 +1,6 @@
 package ui.platform;
 
+import ui.ApiClient.ApiException;
 import ui.ApiClient.TermEntry;
 
 import javax.swing.*;
@@ -15,6 +16,9 @@ import java.util.function.Predicate;
  * 여기서 넣은 용어는 다음 분석부터 번역기가 사전으로 쓰고, 결과 화면 Key Terms 에 나온다.
  * 분석 중 LLM 이 찾은 용어는 "Needs review" 로 들어오고, Approve 하거나 Edit 로 고치면 "Verified" 가 된다.
  * 화면에 들어올 때마다 {@link #refresh()} 로 서버에서 다시 읽는다.
+ *
+ * <p>검색은 누구나 하지만 추가·수정·삭제·승인은 관리자(ADMIN)만 할 수 있다. 관리자가 아니면 버튼을 끄고
+ * 안내 문구를 보여 준다. 서버가 403 으로 거절하면 (그사이 권한이 바뀐 경우) 그 문장을 보여 주고 버튼을 끈다.
  */
 class TermsPage extends JPanel {
 
@@ -31,6 +35,7 @@ class TermsPage extends JPanel {
     private static final String[] COLUMNS = {"Korean", "English", "Explanation", "Status"};
     static final String VERIFIED = "Verified";
     static final String NEEDS_REVIEW = "Needs review (auto)";
+    static final String VIEW_ONLY_NOTE = "View only: only administrators can add, edit, delete or approve terms.";
 
     private final TermApi api;
     private final Background background;
@@ -45,6 +50,11 @@ class TermsPage extends JPanel {
     };
     private final JTable table = new JTable(model);
     private final JLabel statusLabel = new JLabel(" ");
+    private final JLabel roleNote = new JLabel(VIEW_ONLY_NOTE);
+    /** 관리자만 쓰는 버튼 (Add, Approve, Edit, Delete) */
+    private final List<JButton> adminButtons = new ArrayList<>();
+    /** 지금 관리자 화면인지. 서버 허락과 별개로 버튼을 켜고 끄는 데만 쓴다. */
+    private boolean admin;
     /** 표의 줄 순서와 같은 용어 목록. */
     private final List<TermEntry> rows = new ArrayList<>();
 
@@ -63,6 +73,7 @@ class TermsPage extends JPanel {
         add(createHeader(), BorderLayout.NORTH);
         add(createTable(), BorderLayout.CENTER);
         add(createBottom(), BorderLayout.SOUTH);
+        applyRole(api.isAdmin());
     }
 
     // ---------------- 화면 구성 ----------------
@@ -146,21 +157,56 @@ class TermsPage extends JPanel {
         buttonPanel.add(approveButton);
         buttonPanel.add(editButton);
         buttonPanel.add(deleteButton);
+        adminButtons.addAll(List.of(addButton, approveButton, editButton, deleteButton));
 
         statusLabel.setFont(Theme.koreanFont(13));
         statusLabel.setForeground(Theme.MUTED);
+        roleNote.setFont(Theme.font(Font.ITALIC, 12));
+        roleNote.setForeground(Theme.MUTED);
+
+        JPanel texts = new JPanel(new GridLayout(0, 1, 0, 2));
+        texts.setBackground(Theme.BACKGROUND);
+        texts.add(statusLabel);
+        texts.add(roleNote);
 
         JPanel bottom = new JPanel(new BorderLayout(10, 0));
         bottom.setBackground(Theme.BACKGROUND);
-        bottom.add(statusLabel, BorderLayout.CENTER);
+        bottom.add(texts, BorderLayout.CENTER);
         bottom.add(buttonPanel, BorderLayout.EAST);
         return bottom;
     }
 
+    /** 관리자면 버튼을 켜고, 아니면 끄고 안내 문구를 보여 준다. */
+    private void applyRole(boolean isAdmin) {
+        admin = isAdmin;
+        for (JButton b : adminButtons) {
+            b.setEnabled(isAdmin);
+            b.setToolTipText(isAdmin ? null : VIEW_ONLY_NOTE);
+        }
+        roleNote.setVisible(!isAdmin);
+    }
+
+    /** 관리자가 아니면 안내하고 false. 버튼이 꺼져 있어도 한 번 더 막는다. */
+    private boolean requireAdmin() {
+        if (!admin) {
+            showStatus(VIEW_ONLY_NOTE, true);
+        }
+        return admin;
+    }
+
+    /** 저장 요청이 실패했을 때: 서버가 403(관리자 아님)이면 그 문장을 보여 주고 버튼을 끈다. */
+    private void showWriteError(Exception e) {
+        if (e instanceof ApiException api && api.getStatus() == 403) {
+            applyRole(false);
+        }
+        showStatus(e.getMessage(), true);
+    }
+
     // ---------------- 서버에서 읽기 ----------------
 
-    /** 지금 검색어로 용어를 서버에서 다시 읽는다. */
+    /** 지금 검색어로 용어를 서버에서 다시 읽는다. 다른 사람이 로그인했을 수도 있어 권한도 다시 맞춘다. */
     void refresh() {
+        applyRole(api.isAdmin());
         String query = searchField.getText().strip();
         boolean onlyReview = reviewOnly.isSelected();
         showStatus("Loading terms...", false);
@@ -182,7 +228,8 @@ class TermsPage extends JPanel {
             } else if (reviewOnly.isSelected()) {
                 showStatus("No term is waiting for review.", false);
             } else {
-                showStatus("The dictionary is empty. Click \"Add Term\" to add one.", false);
+                showStatus(admin ? "The dictionary is empty. Click \"Add Term\" to add one."
+                        : "The dictionary is empty.", false);
             }
         } else {
             showStatus(terms.size() + " term(s)" + (review > 0 ? " · " + review + " need review" : ""), false);
@@ -192,6 +239,9 @@ class TermsPage extends JPanel {
     // ---------------- 버튼 동작 ----------------
 
     private void addTerm() {
+        if (!requireAdmin()) {
+            return;
+        }
         Optional<TermForm> form = formDialog.ask("Add Term", null);
         if (form.isEmpty()) {
             return;
@@ -202,10 +252,13 @@ class TermsPage extends JPanel {
                     refresh();
                     showStatus("Added: " + saved.korean(), false);
                 },
-                e -> showStatus(e.getMessage(), true));
+                this::showWriteError);
     }
 
     private void editSelected() {
+        if (!requireAdmin()) {
+            return;
+        }
         Optional<TermEntry> selected = selected();
         if (selected.isEmpty()) {
             showStatus("Select a term to edit.", true);
@@ -222,10 +275,13 @@ class TermsPage extends JPanel {
                     refresh();
                     showStatus("Saved: " + saved.korean(), false);
                 },
-                e -> showStatus(e.getMessage(), true));
+                this::showWriteError);
     }
 
     private void approveSelected() {
+        if (!requireAdmin()) {
+            return;
+        }
         Optional<TermEntry> selected = selected();
         if (selected.isEmpty()) {
             showStatus("Select a term to approve.", true);
@@ -241,10 +297,13 @@ class TermsPage extends JPanel {
                     refresh();
                     showStatus("Approved: " + saved.korean(), false);
                 },
-                e -> showStatus(e.getMessage(), true));
+                this::showWriteError);
     }
 
     private void deleteSelected() {
+        if (!requireAdmin()) {
+            return;
+        }
         Optional<TermEntry> selected = selected();
         if (selected.isEmpty()) {
             showStatus("Select a term to delete.", true);
@@ -260,7 +319,7 @@ class TermsPage extends JPanel {
         }, ignored -> {
             refresh();
             showStatus("Deleted: " + current.korean(), false);
-        }, e -> showStatus(e.getMessage(), true));
+        }, this::showWriteError);
     }
 
     private Optional<TermEntry> selected() {
@@ -364,6 +423,15 @@ class TermsPage extends JPanel {
 
     void clickApprove() {
         approveSelected();
+    }
+
+    /** 관리자 버튼이 켜져 있는지 (모두 같이 켜고 끈다) */
+    boolean adminButtonsEnabled() {
+        return adminButtons.stream().allMatch(JButton::isEnabled);
+    }
+
+    boolean viewOnlyNoteVisible() {
+        return roleNote.isVisible();
     }
 
     void setReviewOnly(boolean only) {

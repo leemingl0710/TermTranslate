@@ -42,18 +42,18 @@
 | 요청 | 설명 | 성공 응답 |
 |---|---|---|
 | `GET /health` | 서버 확인 (로그인 필요 없음) | `200 {"status":"ok"}` |
-| `POST /auth/signup` (본문: `{"username", "password"}`) | 회원가입 후 바로 로그인 (아이디 3~30자 영문 · 숫자 · `_ . -`, 비밀번호 8자 이상) | `201 {"token", "username"}` |
-| `POST /auth/login` (본문 같음) | 로그인 | `200 {"token", "username"}` |
+| `POST /auth/signup` (본문: `{"username", "password"}`) | 회원가입 후 바로 로그인 (아이디 3~30자 영문 · 숫자 · `_ . -`, 비밀번호 8자 이상) | `201 {"token", "username", "role":"USER"}` |
+| `POST /auth/login` (본문 같음) | 로그인 | `200 {"token", "username", "role"}` (`role`: `USER` / `ADMIN`) |
 | `POST /auth/logout` | 로그아웃 (토큰을 지움) | `200 {"logged_out":true}` |
 | `POST /documents?filename=a.pdf` (본문: 파일) | 업로드 · 추출 · 저장 | `201 {"result_id", "document_id", "file_name", "item_count"}` |
 | `GET /results/{id}` | 결과 조회 | `200 {"file_name", "items", "summary", ...}` |
 | `GET /results?q=강의` | 이력 목록 (최근 것부터, `q`: 파일 이름 검색, 생략하면 전체) | `200 [{"result_id", "file_name", "analyzed_at", "item_count", "translated", "term_count"}]` |
 | `DELETE /results/{id}` | 이력 삭제 (문서 · 업로드 파일 · 용어 연결 포함, 용어 사전은 그대로) | `200 {"deleted":true}` |
 | `GET /terms?q=응력&unverified=true` | 용어 사전 검색 (`q`: 한국어 · 영어, 생략하면 전체 / `unverified=true`: 확인 전 용어만) | `200 [{"term_id", "korean", "english", "explanation", "verified"}]` |
-| `POST /terms` (본문: `{"korean", "english", "explanation"}`) | 용어 추가 | `201 {"term_id", ...}` |
-| `PUT /terms/{id}` (본문 같음) | 용어 수정 | `200 {"term_id", ...}` |
-| `POST /terms/{id}/approve` | 자동으로 들어간 용어 승인 | `200 {"term_id", ..., "verified":true}` |
-| `DELETE /terms/{id}` | 용어 삭제 | `200 {"deleted":true}` |
+| `POST /terms` (본문: `{"korean", "english", "explanation"}`) | 용어 추가 (**관리자만**) | `201 {"term_id", ...}` |
+| `PUT /terms/{id}` (본문 같음) | 용어 수정 (**관리자만**) | `200 {"term_id", ...}` |
+| `POST /terms/{id}/approve` | 자동으로 들어간 용어 승인 (**관리자만**) | `200 {"term_id", ..., "verified":true}` |
+| `DELETE /terms/{id}` | 용어 삭제 (**관리자만**) | `200 {"deleted":true}` |
 
 **로그인**: `/health` 와 `/auth/*` 말고는 모두 요청 머리에 `Authorization: Bearer 토큰` 이 필요하다
 (없거나 만료되면 `401 LOGIN_REQUIRED`). 업로드 · 이력 · 결과는 **로그인한 사용자의 것만** 다룬다
@@ -62,7 +62,21 @@
 비밀번호는 PBKDF2 해시로만 저장하고, 로그인 실패는 아이디가 없든 비밀번호가 틀리든 같은 문장으로 알린다.
 
 실패하면 `{"error": "종류", "message": "사용자에게 보여 줄 문장"}`
-(400 잘못된 요청 · 401 로그인 필요/틀림 · 404 없음 · 405 잘못된 요청 방식 · 409 이미 있는 용어/아이디 · 413 너무 큼 · 500 서버 오류)
+(400 잘못된 요청 · 401 로그인 필요/틀림 · 403 관리자만 가능 · 404 없음 · 405 잘못된 요청 방식 · 409 이미 있는 용어/아이디 · 413 너무 큼 · 500 서버 오류)
+
+**관리자 (용어 사전 권한)**: 사용자마다 `users.role` 이 `USER`(기본) 또는 `ADMIN` 이다.
+로그인한 누구나 용어를 검색 · 조회할 수 있지만, 추가 · 수정 · 삭제 · 승인은 `ADMIN` 만 할 수 있다
+(아니면 `403 {"error":"FORBIDDEN","message":"용어 사전 추가·수정·삭제·승인은 관리자만 할 수 있습니다."}`).
+서버는 관리자 요청마다 DB 에서 권한을 다시 읽으므로, 권한을 바꾸면 다시 로그인하지 않아도 다음 요청부터 적용된다.
+앱 화면(용어 사전)은 관리자가 아니면 버튼을 끄고 "View only" 안내를 보여 준다.
+분석 중 LLM 이 찾은 용어를 자동으로 넣는 것은 HTTP API 를 거치지 않으므로 권한과 상관없이 그대로 동작한다.
+- 가입한 계정은 모두 `USER`. 앱에는 권한을 바꾸는 기능이 없고, DB 운영자가 Neon SQL Editor 에서 직접 바꾼다:
+  ```sql
+  UPDATE users SET role = 'ADMIN' WHERE lower(username) = lower('아이디');   -- 관리자로
+  UPDATE users SET role = 'USER'  WHERE lower(username) = lower('아이디');   -- 다시 일반 사용자로
+  ```
+- DB 에 `role` 칸이 필요하다 → `db/migrations/003_user_role.sql` 을 Neon 에 소유자 계정으로 한 번 적용해야 한다
+  (적용 전에는 로그인 · 관리자 확인이 DB 오류로 실패한다).
 
 용어 규칙: 한국어는 꼭 있어야 하고 100자 이하, 영어도 100자 이하, 같은 한국어 용어는 하나만.
 여기서 넣은 용어는 다음 분석부터 번역기의 사전으로 쓰인다.
@@ -89,7 +103,7 @@
   자료에 나온 용어 중 `terms` 에 없는 것은 새로 넣은 뒤 `analysis_terms` 로 연결한다.
 - **전공용어 자동 인식**: LLM 이 묶음마다 사전에 없는 전공용어 후보(`newTerms`)를 찾고, `TermFilter` 가 다시 거른다
   (원문에 실제로 있는지, 일반 단어·코드 이름·문장이 아닌지, 길이). 남은 용어는 `terms` 에 `verified = false`(확인 전)로 들어가고
-  다음 분석부터 바로 사전으로 쓰인다. 용어 사전 화면에서 Approve(승인) · Edit(수정하면 확인됨) · Delete 로 다듬는다.
+  다음 분석부터 바로 사전으로 쓰인다. 관리자가 용어 사전 화면에서 Approve(승인) · Edit(수정하면 확인됨) · Delete 로 다듬는다.
   DB 에 `verified` 칸이 필요하다 → `db/migrations/002_terms_verified.sql` (Neon 에 적용 완료).
 - **실패해도 업로드는 성공**: LLM 서버가 꺼져 있거나 응답이 깨지면 그 칸만 비워 두고 추출 결과는 저장한다.
 - **요청 한도**: API 키에 분당 요청 한도가 있으면 `LLM_RATE_LIMIT_PER_MIN` (예: 30) 에 적는다. 요청 사이를 띄우고, 한도 초과(429)면 기다렸다가 다시 시도한다.
@@ -107,7 +121,7 @@
   실제 LLM(gemma-4-26b)과 팀 DB 로 업로드부터 저장까지 확인함 (3페이지 약 1분, 47페이지 약 10분)
 - 공용 용어 사전(`terms`)은 분석할 때마다 LLM 이 찾은 전공용어로 채워짐 (확인 전 상태). 자동 인식은 LLM 판단이라 가끔 일반 단어가 섞이니 용어 사전 화면에서 확인 필요
 - 새 UI(`ui/platform`, 실행: `ui.platform.MainFrame`): 업로드(여러 파일 순서대로) · 결과(페이지별 원문 ↔ 번역) ·
-  이력(목록 · 검색 · 보기 · 삭제) · 용어 사전(검색 · 추가 · 수정 · 삭제 · 자동 추가 용어 승인)이 서버와 연결됨.
+  이력(목록 · 검색 · 보기 · 삭제) · 용어 사전(검색 · 추가 · 수정 · 삭제 · 자동 추가 용어 승인, 바꾸는 것은 관리자만)이 서버와 연결됨.
   로그인 화면도 서버와 연결됨 (가입 · 로그인 · 로그아웃, 토큰 만료 시 로그인 화면으로).
   단원 · 평가 · OCR 확인 화면은 아직 데모. 기존 화면 `ui.Main` 은 로그인이 없어 서버 기능이 막힘
 - 업로드 실패: 목록에 이유와 할 일을 보여 주고, **Retry Failed** 로 다시 시도할 수 있는 실패만 다시 올린다

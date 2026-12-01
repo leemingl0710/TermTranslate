@@ -9,18 +9,36 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 용어 사전 화면: 가짜 서버로 검색·추가·수정·삭제를 확인한다 (창 없이 JPanel 만). */
 class TermsPageTest {
 
-    /** 메모리 용어 사전. 같은 한국어 용어는 409 처럼 거절한다. */
+    /**
+     * 메모리 용어 사전. 같은 한국어 용어는 409 처럼 거절한다.
+     * admin: 로그인할 때 받은 권한 (기본 관리자), serverAllowsWrites: 서버가 실제로 허락하는지 (false 면 403).
+     */
     static class FakeTerms implements TermApi {
         final List<TermEntry> rows = new ArrayList<>(List.of(
                 new TermEntry(1, "응력", "stress", "단위 면적당 힘"),
                 new TermEntry(2, "변형률", "strain", null),
                 new TermEntry(3, "직렬화", "serialization", "객체를 바이트로", false)));
         final List<String> calls = new ArrayList<>();
+        boolean admin = true;
+        boolean serverAllowsWrites = true;
+
+        @Override
+        public boolean isAdmin() {
+            return admin;
+        }
+
+        /** 관리자가 아니면 서버처럼 403 으로 거절한다. */
+        private void checkWrite() throws ApiException {
+            if (!serverAllowsWrites) {
+                throw new ApiException(403, "FORBIDDEN", "용어 사전 추가·수정·삭제·승인은 관리자만 할 수 있습니다.");
+            }
+        }
 
         @Override
         public List<TermEntry> search(String query, boolean unverifiedOnly) {
@@ -31,8 +49,9 @@ class TermsPageTest {
         }
 
         @Override
-        public TermEntry approve(int termId) {
+        public TermEntry approve(int termId) throws ApiException {
             calls.add("approve:" + termId);
+            checkWrite();
             TermEntry old = rows.stream().filter(r -> r.termId() == termId).findFirst().orElseThrow();
             TermEntry t = new TermEntry(termId, old.korean(), old.english(), old.explanation(), true);
             rows.replaceAll(r -> r.termId() == termId ? t : r);
@@ -42,6 +61,7 @@ class TermsPageTest {
         @Override
         public TermEntry add(String korean, String english, String explanation) throws ApiException {
             calls.add("add:" + korean);
+            checkWrite();
             if (rows.stream().anyMatch(t -> t.korean().equals(korean))) {
                 throw new ApiException(409, "DUPLICATE_TERM", "이미 있는 용어입니다: " + korean);
             }
@@ -51,16 +71,19 @@ class TermsPageTest {
         }
 
         @Override
-        public TermEntry update(int termId, String korean, String english, String explanation) {
+        public TermEntry update(int termId, String korean, String english, String explanation)
+                throws ApiException {
             calls.add("update:" + termId + ":" + english);
+            checkWrite();
             TermEntry t = new TermEntry(termId, korean, english, explanation);
             rows.replaceAll(r -> r.termId() == termId ? t : r);
             return t;
         }
 
         @Override
-        public void delete(int termId) {
+        public void delete(int termId) throws ApiException {
             calls.add("delete:" + termId);
+            checkWrite();
             rows.removeIf(r -> r.termId() == termId);
         }
     }
@@ -184,5 +207,52 @@ class TermsPageTest {
         assertTrue(api.calls.contains("approve:3"));
         assertEquals("Approved: 직렬화", page.statusText());
         assertEquals(TermsPage.VERIFIED, page.cell(2, 3), "다시 읽어서 확인됨으로 보임");
+    }
+
+    @Test
+    void adminSeesEnabledButtons() {
+        page.refresh();
+        assertTrue(page.adminButtonsEnabled());
+        assertFalse(page.viewOnlyNoteVisible());
+    }
+
+    @Test
+    void normalUserCanSearchButNotChange() {
+        api.admin = false;
+        api.serverAllowsWrites = false;
+        TermsPage userPage = new TermsPage(api, Background.DIRECT);
+        assertFalse(userPage.adminButtonsEnabled(), "처음부터 버튼이 꺼져 있음");
+        assertTrue(userPage.viewOnlyNoteVisible());
+
+        userPage.refresh();
+        assertEquals(3, userPage.shownRows().size(), "검색·목록은 누구나");
+
+        userPage.setFormDialog((title, initial) -> {
+            throw new AssertionError("관리자가 아니면 입력 창을 열지 않음");
+        });
+        userPage.setConfirmDelete(korean -> true);
+        userPage.selectRow(2);
+        userPage.clickAdd();
+        userPage.clickEdit();
+        userPage.clickApprove();
+        userPage.clickDelete();
+        assertEquals(List.of("search:"), api.calls, "서버에 바꾸는 요청을 보내지 않음");
+        assertEquals(TermsPage.VIEW_ONLY_NOTE, userPage.statusText());
+
+        api.rows.clear();
+        userPage.refresh();
+        assertEquals("The dictionary is empty.", userPage.statusText(), "Add Term 안내를 하지 않음");
+    }
+
+    @Test
+    void serverRefusalShowsMessageAndTurnsButtonsOff() {
+        page.refresh();
+        api.serverAllowsWrites = false;   // 로그인한 뒤 운영자가 관리자 권한을 내림
+        page.selectRow(2);
+        page.clickApprove();
+        assertEquals("용어 사전 추가·수정·삭제·승인은 관리자만 할 수 있습니다.", page.statusText());
+        assertFalse(page.adminButtonsEnabled(), "403 이면 버튼을 끈다");
+        assertTrue(page.viewOnlyNoteVisible());
+        assertTrue(api.rows.get(2).needsReview(), "용어는 그대로");
     }
 }

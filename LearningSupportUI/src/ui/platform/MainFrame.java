@@ -81,7 +81,8 @@ public class MainFrame extends JFrame {
         ocrPage = new OcrReviewPage(navigator);
 
         loginPage = new LoginPage(AuthApi.of(api), Background.SWING, username -> {
-            userLabel.setText("Signed in as " + username);
+            // 관리자면 표시 (용어 사전을 고칠 수 있음)
+            userLabel.setText("Signed in as " + username + (api.isAdmin() ? " (admin)" : ""));
             sidePanel.setVisible(true);
             showPage(Page.HOME);
         });
