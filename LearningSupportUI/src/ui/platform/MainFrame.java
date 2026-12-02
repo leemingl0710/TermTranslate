@@ -29,6 +29,10 @@ public class MainFrame extends JFrame {
     private final ResultPage resultPage;
     private final HistoryPage historyPage;
     private final TermsPage termsPage;
+    /** 용어 사전 메뉴. 관리자에게만 보인다 (로그인할 때마다 넣거나 뺀다). */
+    private final JButton termsMenuButton = new JButton("Term Dictionary");
+    /** 메뉴에서 용어 사전 버튼이 들어갈 자리 (History 다음) */
+    private static final int TERMS_MENU_INDEX = 4;
 
     public MainFrame() {
         setTitle("Learning Support Platform");
@@ -49,7 +53,8 @@ public class MainFrame extends JFrame {
         addMenuButton("File Upload", Page.UPLOAD);
         addMenuButton("Analysis Results", Page.RESULT);
         addMenuButton("History", Page.HISTORY);
-        addMenuButton("Term Dictionary", Page.TERMS);
+        termsMenuButton.addActionListener(e -> showPage(Page.TERMS));
+        menuPanel.add(termsMenuButton);
         addMenuButton("Evaluation", Page.EVALUATION);
         userLabel.setFont(Theme.font(Font.PLAIN, 12));
         userLabel.setForeground(Theme.MUTED);
@@ -79,8 +84,9 @@ public class MainFrame extends JFrame {
         termsPage = new TermsPage(TermApi.of(api), Background.SWING);
 
         loginPage = new LoginPage(AuthApi.of(api), Background.SWING, username -> {
-            // 관리자면 표시 (용어 사전을 고칠 수 있음)
+            // 관리자면 표시하고 용어 사전 메뉴를 보여 준다. 일반 계정에는 메뉴 자체가 없다
             userLabel.setText("Signed in as " + username + (api.isAdmin() ? " (admin)" : ""));
+            setTermsMenuVisible(api.isAdmin());
             sidePanel.setVisible(true);
             showPage(Page.HOME);
         });
@@ -124,6 +130,21 @@ public class MainFrame extends JFrame {
         showPage(Page.LOGIN);
     }
 
+    /**
+     * 용어 사전 메뉴를 넣거나 뺀다. GridLayout 은 숨긴 버튼 자리도 비워 두므로
+     * setVisible 대신 메뉴에서 빼서, 아래 메뉴가 빈칸 없이 올라오게 한다.
+     */
+    private void setTermsMenuVisible(boolean visible) {
+        boolean shown = termsMenuButton.getParent() == menuPanel;
+        if (visible && !shown) {
+            menuPanel.add(termsMenuButton, TERMS_MENU_INDEX);
+        } else if (!visible && shown) {
+            menuPanel.remove(termsMenuButton);
+        }
+        menuPanel.revalidate();
+        menuPanel.repaint();
+    }
+
     private void addMenuButton(String text, Page page) {
         JButton button = new JButton(text);
         button.addActionListener(e -> showPage(page));
@@ -135,6 +156,10 @@ public class MainFrame extends JFrame {
     }
 
     void showPage(Page page) {
+        // 일반 계정은 용어 사전 화면에 들어갈 수 없다 (메뉴가 없지만 한 번 더 막는다)
+        if (page == Page.TERMS && !api.isAdmin()) {
+            page = Page.HOME;
+        }
         cardLayout.show(contentPanel, page.name());
         // 이력·용어 사전은 들어올 때마다 서버에서 새로 읽는다 (다른 화면에서 바뀌었을 수 있음)
         if (page == Page.HISTORY) {
