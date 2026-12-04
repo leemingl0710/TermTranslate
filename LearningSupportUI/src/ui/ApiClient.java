@@ -117,6 +117,24 @@ public final class ApiClient {
             @JsonProperty("terms") List<Term> terms) {
     }
 
+    /** 실시간 강의의 문장 하나. english 는 번역 전이면 null, failed 면 번역하지 못함. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record LiveLine(
+            @JsonProperty("index") int index,
+            @JsonProperty("time") String time,
+            @JsonProperty("korean") String korean,
+            @JsonProperty("english") String english,
+            @JsonProperty("listening") boolean listening,
+            @JsonProperty("failed") boolean failed) {
+    }
+
+    /** 바뀐 문장들. version 은 다음 요청의 since 로 쓴다. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record LiveUpdate(
+            @JsonProperty("version") long version,
+            @JsonProperty("lines") List<LiveLine> lines) {
+    }
+
     /** GET /results 한 줄 (이력 화면). analyzedAt 은 DB 시각 그대로 (Neon 은 UTC). */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record ResultSummary(
@@ -294,6 +312,35 @@ public final class ApiClient {
         HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/results/" + resultId))
                 .timeout(Duration.ofSeconds(30)).GET().build();
         return send(req, AnalysisResult.class);
+    }
+
+    // ---------------- 실시간 강의 ----------------
+
+    /** 실시간 강의를 시작하고 강의 번호를 받는다. 음성 인식 준비까지 기다린다. */
+    public String startLive(String title) throws ApiException {
+        return send(livePost("?title=" + encode(title), new byte[0], Duration.ofSeconds(90)), JsonNode.class)
+                .path("id").asText();
+    }
+
+    /** 소리(16kHz · 16bit · 모노 PCM)를 보내고 since 뒤에 바뀐 문장을 받는다. */
+    public LiveUpdate sendLiveAudio(String id, byte[] pcm, long since) throws ApiException {
+        return send(livePost("/" + id + "/audio?since=" + since, pcm, Duration.ofSeconds(15)), LiveUpdate.class);
+    }
+
+    /** 강의를 끝내고 요약·저장까지 기다린다. */
+    public UploadResult stopLive(String id, String title) throws ApiException {
+        return send(livePost("/" + id + "/stop?title=" + encode(title), new byte[0], Duration.ofMinutes(15)),
+                UploadResult.class);
+    }
+
+    private HttpRequest livePost(String path, byte[] body, Duration timeout) {
+        return HttpRequest.newBuilder(URI.create(baseUrl + "/live" + path)).timeout(timeout)
+                .header("Content-Type", "application/octet-stream")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
+    }
+
+    private static String encode(String s) {
+        return URLEncoder.encode(s, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     // ---------------- 이력 ----------------

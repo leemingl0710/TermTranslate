@@ -28,6 +28,7 @@ class ResultPage extends JPanel {
     private final JTextArea explanationArea = Theme.readOnlyText(EMPTY_TEXT);
     private final JTextArea summaryArea = Theme.readOnlyText(EMPTY_TEXT);
     private final JTextArea termsArea = Theme.readOnlyText(EMPTY_TEXT);
+    private final JTabbedPane learningTabs = new JTabbedPane();
     private final QuizPanel quizPanel = new QuizPanel();
     private final ChecklistPanel checklistPanel = new ChecklistPanel();
 
@@ -104,6 +105,12 @@ class ResultPage extends JPanel {
     /** 결과 하나. 파일 선택 상자에는 이 파일 하나만 남는다. */
     void showResult(ApiClient.AnalysisResult result) {
         showResults(result == null ? List.of() : List.of(result));
+    }
+
+    /** 결과 하나를 요약 탭이 열린 채로 보여 준다 (실시간 강의가 끝났을 때). */
+    void showSummary(ApiClient.AnalysisResult result) {
+        showResult(result);
+        learningTabs.setSelectedIndex(learningTabs.indexOfTab("Chapter Summary"));
     }
 
     // ---------------- 화면 구성 ----------------
@@ -187,7 +194,6 @@ class ResultPage extends JPanel {
         summaryArea.setFont(Theme.koreanFont(13));
         termsArea.setFont(Theme.koreanFont(13));
 
-        JTabbedPane learningTabs = new JTabbedPane();
         learningTabs.addTab("Page Explanation", new JScrollPane(explanationArea));
         learningTabs.addTab("Chapter Summary", new JScrollPane(summaryArea));
         learningTabs.addTab("Key Terms", new JScrollPane(termsArea));

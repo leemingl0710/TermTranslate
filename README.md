@@ -18,9 +18,15 @@
 | `db/` | DB 스키마, 마이그레이션 |
 
 ## 처음 한 번 준비
+먼저 **Java(JDK) 17 이상**이 필요하다 (터미널에서 `java -version` 으로 확인).
+
 1. `extractor/setup.sh` (윈도우: `setup.bat`) 실행 → 마지막에 `준비 완료`
-2. `FermServer/.env.example` 을 복사해 `FermServer/.env` 를 만들고 DB 값 채우기
-3. 이클립스: 두 프로젝트를 **Existing Maven Projects** 로 가져오기
+2. `FermServer/.env.example` 을 복사해 `FermServer/.env` 를 만들고 값 채우기 (값은 팀장에게 받는다. git 에 올리지 않는다)
+   - DB: `DB_URL`, `DB_USER`, `DB_PASSWORD` (없으면 로그인이 안 됨)
+   - LLM: `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` (없으면 번역 · 요약 · 실시간 강의가 안 됨)
+3. 실시간 강의를 쓰려면 `FermServer/setup-speech.sh` (윈도우: `setup-speech.bat`) 실행 → 음성 인식 모델 약 160MB 를 한 번 받음
+   (M칩 맥 · 64비트 윈도우만 지원. 인텔 맥은 실시간 강의만 안 되고 나머지는 된다)
+4. 이클립스: 두 프로젝트를 **Existing Maven Projects** 로 가져오기
    (이미 가져왔다면 우클릭 → Maven → Update Project. `LearningSupportUI` 는 우클릭 → Configure → Convert to Maven Project)
 
 > **Windows 스마트 앱 컨트롤이 켜진 PC**: 분석할 때 "애플리케이션 제어 정책에서 이 파일을 차단했습니다" 가 나오면
@@ -29,12 +35,15 @@
 > pdftotext 는 Git for Windows 에 들어 있다. PPT 는 PPTX 나 PDF 로 저장해서 올린다.
 
 ## 실행 (순서대로)
+윈도우 명령 프롬프트에서는 `./mvnw` 대신 `mvnw.cmd` 를 쓴다 (`&&` 앞뒤는 그대로).
+
 1. **서버**: `FermServer` 의 `Server.http.ApiServer` 를 Java Application 으로 실행
    - 터미널: `cd FermServer && ./mvnw -q compile exec:java`
    - `서버 시작: http://localhost:8080` 이 나오면 준비 완료
 2. **클라이언트**: `LearningSupportUI` 의 `ui.platform.MainFrame` 실행
    - 터미널: `cd LearningSupportUI && ./mvnw -q compile exec:java`
 3. 로그인 (계정이 없으면 로그인 화면의 **Create one** 으로 가입) → File Upload → Select Files → Analyze → 결과 화면
+   - 실시간 강의: Live Lecture → 제목 입력 → Start → Stop & Summarize
 
 옛 화면 `ui.Main` 은 로그인이 없어 서버의 업로드 · 이력 · 용어 요청이 401 로 막힌다. 새 화면을 쓴다.
 
@@ -46,6 +55,9 @@
 | `POST /auth/login` (본문 같음) | 로그인 | `200 {"token", "username", "role"}` (`role`: `USER` / `ADMIN`) |
 | `POST /auth/logout` | 로그아웃 (토큰을 지움) | `200 {"logged_out":true}` |
 | `POST /documents?filename=a.pdf` (본문: 파일) | 업로드 · 추출 · 저장 | `201 {"result_id", "document_id", "file_name", "item_count"}` |
+| `POST /live?title=제목` | 실시간 강의 시작 | `201 {"id"}` |
+| `POST /live/{id}/audio?since=번호` (본문: 16kHz · 16bit · 모노 PCM) | 소리를 보내고 바뀐 문장 받기 | `200 {"version", "lines"}` |
+| `POST /live/{id}/stop?title=제목` | 끝내고 요약 · 저장 | `201 {"result_id", ...}` |
 | `GET /results/{id}` | 결과 조회 | `200 {"file_name", "items", "summary", ...}` |
 | `GET /results?q=강의` | 이력 목록 (최근 것부터, `q`: 파일 이름 검색, 생략하면 전체) | `200 [{"result_id", "file_name", "analyzed_at", "item_count", "translated", "term_count"}]` |
 | `DELETE /results/{id}` | 이력 삭제 (문서 · 업로드 파일 · 용어 연결 포함, 용어 사전은 그대로) | `200 {"deleted":true}` |
@@ -121,6 +133,17 @@
 - 처음 번역 때 남긴 LLM 사용량 기록(`api_logs`)은 다시 저장에 성공하면 그 문서에 이어진다.
 - 한계: 10분이 지났거나 밀려났거나 서버를 다시 켰으면 처음부터 다시 분석한다 (LLM 다시 호출). 서버 여러 대끼리 나눠 쓰지 않는다.
 
+## 실시간 강의 (Live Lecture)
+마이크로 들은 한국어를 문장마다 번역해 보여 주고, **Stop & Summarize** 를 누르면 한 번에 요약해 이력에 일반 문서처럼 저장한다.
+```
+[앱] 마이크 스레드 → 큐 → 전송 스레드 ──HTTP──▶ [서버] 인식 스레드 → 문장 목록 → 번역 스레드 → (끝나면) 요약 · 저장
+```
+- **음성 인식**: 서버 PC 에서 한다 (`Server.live.SherpaRecognizer`, sherpa-onnx + SenseVoice). 소리는 밖으로 보내지 않고 글자만 LLM 서버로 간다.
+  라이브러리는 Maven 중앙 저장소에 없어 공식 릴리스 jar 를 `FermServer/lib` 에 두었다 (맥 M칩 · 윈도우 64비트).
+- **번역**: 문장 목록에서 아직 번역하지 않은 문장을 모아 한 요청으로 보낸다. 띄어쓰기와 잘못 들은 단어도 이때 바로잡는다.
+- 앱이 갑자기 꺼지면 서버가 2~3분 뒤 그때까지의 내용을 요약해 저장한다.
+- macOS 에서 음량 막대가 움직이지 않으면 시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 앱을 실행한 프로그램(터미널, 이클립스)을 허용한다.
+
 ## LLM 사용량 기록 (api_logs)
 번역할 때 **실제로 LLM 서버에 보낸 HTTP 요청마다** `api_logs` 에 한 행을 남긴다 (`Server.usage.UsageSession`).
 요청 직전에 `STARTED` 로 넣고, 끝나면 같은 행을 응답 모델 이름 · 토큰 수 · 예상 비용 · 상태로 바꾼다.
@@ -131,7 +154,7 @@
 |---|---|
 | `user_id` | 업로드한 사용자 (사용자를 지우면 NULL) |
 | `document_id` | 분석한 문서. 분석 결과를 저장한 뒤 채운다. 저장에 실패했거나 이력을 지우면(`DELETE /results/{id}`) NULL, 사용량 행은 남는다 |
-| `request_type` | `TRANSLATE_BUNDLE`(묶음 번역) · `UNIT_SUMMARY`(단원 요약 · 퀴즈). JSON 형식 오류로 다시 물으면 뒤에 `_JSON_RETRY` |
+| `request_type` | `TRANSLATE_BUNDLE`(묶음 번역) · `UNIT_SUMMARY`(단원 요약 · 퀴즈) · `LIVE_TRANSLATE`(실시간 강의 번역). JSON 형식 오류로 다시 물으면 뒤에 `_JSON_RETRY` |
 | `status` | `STARTED`(진행 중이거나 서버가 도중에 꺼짐) · `SUCCESS` · `TIMEOUT` · `CONNECT_ERROR` · `HTTP_429` 같은 `HTTP_코드` · `INVALID_RESPONSE` · `INTERRUPTED` · `ERROR` |
 | `model` | 응답에 적힌 모델 이름 (없으면 요청한 모델) |
 | `input_tokens` · `cached_input_tokens` · `output_tokens` | 응답 `usage` 의 `prompt_tokens` · `prompt_tokens_details.cached_tokens` · `completion_tokens`. 서버가 주지 않으면 NULL |

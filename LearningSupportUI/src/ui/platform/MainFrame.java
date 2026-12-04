@@ -10,14 +10,14 @@ import java.util.List;
  * 학습지원 플랫폼 새 화면의 창. 왼쪽 메뉴 + 가운데 화면(CardLayout).
  *
  * <p>화면마다 클래스가 따로 있다:
- * LoginPage, HomePage, UploadPage, ResultPage, HistoryPage, TermsPage, EvaluationPage.
+ * LoginPage, HomePage, UploadPage, LiveLecturePage, ResultPage, HistoryPage, TermsPage, EvaluationPage.
  * 색·글꼴·버튼 모양은 Theme 에 모았다.
  */
 public class MainFrame extends JFrame {
 
     private final CardLayout cardLayout = new CardLayout();
     private final JPanel contentPanel = new JPanel(cardLayout);
-    private final JPanel menuPanel = new JPanel(new GridLayout(6, 1, 5, 10));
+    private final JPanel menuPanel = new JPanel(new GridLayout(7, 1, 5, 10));
     /** 왼쪽: 메뉴 + 로그인한 사용자·로그아웃. 로그인 전에는 숨긴다. */
     private final JPanel sidePanel = new JPanel(new BorderLayout(0, 10));
     private final JLabel userLabel = new JLabel();
@@ -26,13 +26,14 @@ public class MainFrame extends JFrame {
     private final LoginPage loginPage;
 
     private final UploadPage uploadPage;
+    private final LiveLecturePage livePage;
     private final ResultPage resultPage;
     private final HistoryPage historyPage;
     private final TermsPage termsPage;
     /** 용어 사전 메뉴. 관리자에게만 보인다 (로그인할 때마다 넣거나 뺀다). */
     private final JButton termsMenuButton = new JButton("Term Dictionary");
     /** 메뉴에서 용어 사전 버튼이 들어갈 자리 (History 다음) */
-    private static final int TERMS_MENU_INDEX = 4;
+    private static final int TERMS_MENU_INDEX = 5;
 
     public MainFrame() {
         setTitle("Learning Support Platform");
@@ -51,6 +52,7 @@ public class MainFrame extends JFrame {
         sidePanel.setPreferredSize(new Dimension(190, 0));
         addMenuButton("Home", Page.HOME);
         addMenuButton("File Upload", Page.UPLOAD);
+        addMenuButton("Live Lecture", Page.LIVE);
         addMenuButton("Analysis Results", Page.RESULT);
         addMenuButton("History", Page.HISTORY);
         termsMenuButton.addActionListener(e -> showPage(Page.TERMS));
@@ -66,7 +68,7 @@ public class MainFrame extends JFrame {
         // 메뉴 버튼은 위쪽에 원래 높이로, 계정 칸은 맨 아래에
         JPanel menuHolder = new JPanel(new BorderLayout());
         menuHolder.add(menuPanel, BorderLayout.NORTH);
-        menuPanel.setPreferredSize(new Dimension(190, 6 * 55));
+        menuPanel.setPreferredSize(new Dimension(190, 7 * 55));
         sidePanel.add(menuHolder, BorderLayout.CENTER);
         sidePanel.add(accountPanel, BorderLayout.SOUTH);
         add(sidePanel, BorderLayout.WEST);
@@ -79,6 +81,11 @@ public class MainFrame extends JFrame {
         resultPage = new ResultPage();
         // 업로드 화면은 목록 순서대로 서버에 올리고, 성공한 결과를 같은 순서로 결과 화면에 넘긴다
         uploadPage = new UploadPage(navigator, Uploader.of(api), resultPage::showResults);
+        // 실시간 강의: 끝나면 요약 탭이 열린 결과 화면으로
+        livePage = new LiveLecturePage(LiveApi.of(api), Microphone.list(), Background.SWING, result -> {
+            resultPage.showSummary(result);
+            showPage(Page.RESULT);
+        });
         // 이력: 서버에 저장된 결과 목록. View 를 누르면 그 결과를 결과 화면에서 본다
         historyPage = new HistoryPage(navigator, HistoryApi.of(api), resultPage::showResults, Background.SWING);
         termsPage = new TermsPage(TermApi.of(api), Background.SWING);
@@ -93,6 +100,7 @@ public class MainFrame extends JFrame {
         addPage(Page.LOGIN, loginPage);
         addPage(Page.HOME, new HomePage());
         addPage(Page.UPLOAD, uploadPage);
+        addPage(Page.LIVE, livePage);
         addPage(Page.RESULT, resultPage);
         addPage(Page.HISTORY, historyPage);
         addPage(Page.TERMS, termsPage);
@@ -111,6 +119,11 @@ public class MainFrame extends JFrame {
                     "Analysis in progress", JOptionPane.INFORMATION_MESSAGE);
             return;
         }
+        if (livePage.isRunning()) {
+            JOptionPane.showMessageDialog(this, "Please stop the live lecture first.",
+                    "Recording in progress", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
         logoutButton.setEnabled(false);
         Background.SWING.run(() -> {
             api.logout();
@@ -123,6 +136,7 @@ public class MainFrame extends JFrame {
         resultPage.showResults(List.of());
         historyPage.clear();
         uploadPage.clearFiles();
+        livePage.abandon();
         userLabel.setText("");
         logoutButton.setEnabled(true);
         sidePanel.setVisible(false);

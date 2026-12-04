@@ -13,6 +13,9 @@ import Server.extract.ExtractionException;
 import Server.extract.ExtractorClient;
 import Server.extract.JavaExtractor;
 import Server.extract.TextExtractor;
+import Server.live.LiveException;
+import Server.live.LiveService;
+import Server.live.SherpaRecognizer;
 import Server.service.AnalysisService;
 import Server.service.DefaultAnalysisService;
 import Server.service.DefaultTermService;
@@ -21,6 +24,7 @@ import Server.service.TermEntry;
 import Server.service.TermException;
 import Server.service.TermService;
 import Server.service.UploadResult;
+import Server.translate.LlmLiveTranslator;
 import Server.translate.LlmTranslator;
 import Server.usage.ApiPrices;
 import Server.usage.ApiUsageLogger;
@@ -100,11 +104,13 @@ public final class ApiServer {
     private final AnalysisService service;
     private final TermService terms;
     private final AuthService auth;
+    private final LiveService live;
     private final long maxUploadBytes;
     private final Path tempDir;
 
-    private ApiServer(AnalysisService service, TermService terms, AuthService auth,
+    private ApiServer(AnalysisService service, TermService terms, AuthService auth, LiveService live,
                       long maxUploadBytes, Path tempDir) {
+        this.live = live;
         this.service = service;
         this.terms = terms;
         this.auth = auth;
@@ -135,13 +141,18 @@ public final class ApiServer {
         // LLM 사용량 기록 (api_logs, db/migrations/004_api_logs.sql). 단가는 .env 의 LLM_PRICE_*_PER_M
         ApiPrices prices = ApiPrices.from(com.termtranslator.Config::get);
         ApiUsageLogger usageLog = new DbApiUsageLogger(DBConnection::getConnection);
-        AnalysisService service = new DefaultAnalysisService(
+        DefaultAnalysisService service = new DefaultAnalysisService(
                 extractor, DBConnection::getConnection, uploadDir, translator,
                 userId -> new UsageSession(usageLog, prices, userId));
         TermService terms = new DefaultTermService(DBConnection::getConnection);
         AuthService auth = new DefaultAuthService(DBConnection::getConnection,
                 new TokenStore(Duration.ofHours(tokenHours)));
-        HttpServer server = start(port, service, terms, auth, maxMb * 1024 * 1024, uploadDir.resolve("tmp"));
+        // 실시간 강의: 번역(LLM)이 켜져 있을 때만. 음성 인식은 이 PC 에서 한다
+        LiveService live = translator == null ? null : new LiveService(
+                new SherpaRecognizer(Path.of(env.get("SPEECH_MODEL_DIR", "models/speech"))),
+                userId -> new LlmLiveTranslator(translator, new UsageSession(usageLog, prices, userId)),
+                service::saveLecture);
+        HttpServer server = start(port, service, terms, auth, live, maxMb * 1024 * 1024, uploadDir.resolve("tmp"));
 
         System.out.println("서버 시작: http://localhost:" + server.getAddress().getPort());
         System.out.println("  업로드 폴더: " + uploadDir.toAbsolutePath().normalize());
@@ -165,8 +176,14 @@ public final class ApiServer {
     /** 서버를 시작한다. port 가 0 이면 빈 포트를 고른다 (테스트용). terms 가 null 이면 /terms 는 503. */
     public static HttpServer start(int port, AnalysisService service, TermService terms, AuthService auth,
                                    long maxUploadBytes, Path tempDir) throws IOException {
+        return start(port, service, terms, auth, null, maxUploadBytes, tempDir);
+    }
+
+    /** live 가 null 이면 /live 는 503. */
+    public static HttpServer start(int port, AnalysisService service, TermService terms, AuthService auth,
+                                   LiveService live, long maxUploadBytes, Path tempDir) throws IOException {
         Files.createDirectories(tempDir);
-        ApiServer api = new ApiServer(service, terms, auth, maxUploadBytes, tempDir);
+        ApiServer api = new ApiServer(service, terms, auth, live, maxUploadBytes, tempDir);
         HttpServer server = HttpServer.create(new InetSocketAddress("localhost", port), 0);
         server.createContext("/health", ex -> api.handle(ex, "GET", api::health));
         server.createContext("/auth/signup", ex -> api.handle(ex, "POST", api::signup));
@@ -184,6 +201,8 @@ public final class ApiServer {
         server.createContext("/terms/", ex -> api.handle(ex, Map.of(
                 "PUT", api.adminOnly(api::updateTerm), "DELETE", api.adminOnly(api::deleteTerm),
                 "POST", api.adminOnly(api::approveTerm))));
+        server.createContext("/live", ex -> api.handle(ex, "POST", api.authed(api::startLive)));
+        server.createContext("/live/", ex -> api.handle(ex, "POST", api.authed(api::continueLive)));
         // 추출이 오래 걸릴 수 있어 요청을 여러 스레드에서 나눠 처리한다.
         ExecutorService pool = Executors.newFixedThreadPool(4);
         server.setExecutor(pool);
@@ -246,6 +265,8 @@ public final class ApiServer {
         } catch (TermException e) {
             int status = TermException.DUPLICATE_TERM.equals(e.getErrorType()) ? 409 : 400;
             res = error(status, e.getErrorType(), e.getMessage());
+        } catch (LiveException e) {
+            res = error(e.getStatus(), e.getErrorType(), e.getMessage());
         } catch (ExtractionException e) {
             int status = CLIENT_ERRORS.contains(e.getErrorType()) ? 400 : 500;
             res = error(status, e.getErrorType(), e.getMessage());
@@ -254,6 +275,9 @@ public final class ApiServer {
             res = error(500, "SERVER_ERROR", "서버 오류가 발생했습니다: " + e.getMessage());
         }
         send(ex, res);
+        if (res.status() == 200 && ex.getRequestURI().getPath().endsWith(AUDIO_SUFFIX)) {
+            return;   // 녹음 중에는 1초에 몇 번씩 온다
+        }
         System.out.printf("%s %s → %d (%dms)%n", ex.getRequestMethod(), ex.getRequestURI(),
                 res.status(), System.currentTimeMillis() - started);
     }
@@ -373,6 +397,53 @@ public final class ApiServer {
             throw new HttpError(404, "NOT_FOUND", "결과가 없습니다: " + id);
         }
         return new Response(200, detail.get());
+    }
+
+    // ---------------- 실시간 강의 ----------------
+
+    private static final String AUDIO_SUFFIX = "/audio";
+    private static final String STOP_SUFFIX = "/stop";
+    /** 한 번에 받는 소리의 최대 크기 (약 2분) */
+    private static final int MAX_AUDIO_BYTES = 4 * 1024 * 1024;
+
+    private LiveService live() throws HttpError {
+        if (live == null) {
+            throw new HttpError(503, "NOT_AVAILABLE", "실시간 강의를 쓰려면 서버의 .env 에 LLM_BASE_URL 이 필요합니다.");
+        }
+        return live;
+    }
+
+    /** POST /live?title=제목 */
+    private Response startLive(HttpExchange ex, User user) throws Exception {
+        requireExactPath(ex, "/live");
+        return new Response(201, Map.of("id", live().start(user.userId(), queryParam(ex, "title").orElse(""))));
+    }
+
+    /** POST /live/{id}/audio?since=번호 (본문: PCM), POST /live/{id}/stop?title=제목 */
+    private Response continueLive(HttpExchange ex, User user) throws Exception {
+        String rest = ex.getRequestURI().getPath().substring("/live/".length());
+        if (rest.endsWith(AUDIO_SUFFIX)) {
+            byte[] pcm;
+            try (InputStream in = ex.getRequestBody()) {
+                pcm = in.readNBytes(MAX_AUDIO_BYTES + 1);
+            }
+            if (pcm.length > MAX_AUDIO_BYTES) {
+                throw new HttpError(413, "TOO_LARGE", "한 번에 보낸 소리가 너무 큽니다.");
+            }
+            long since;
+            try {
+                since = Long.parseLong(queryParam(ex, "since").orElse("0"));
+            } catch (NumberFormatException e) {
+                throw new HttpError(400, "BAD_REQUEST", "since 값이 올바르지 않습니다.");
+            }
+            String id = rest.substring(0, rest.length() - AUDIO_SUFFIX.length());
+            return new Response(200, live().audio(user.userId(), id, pcm, since));
+        }
+        if (rest.endsWith(STOP_SUFFIX)) {
+            String id = rest.substring(0, rest.length() - STOP_SUFFIX.length());
+            return new Response(201, live().stop(user.userId(), id, queryParam(ex, "title").orElse("")));
+        }
+        throw new HttpError(404, "NOT_FOUND", "없는 주소입니다: " + ex.getRequestURI().getPath());
     }
 
     // ---------------- 이력 (History 화면) ----------------

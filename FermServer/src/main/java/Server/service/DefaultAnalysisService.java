@@ -145,21 +145,17 @@ public final class DefaultAnalysisService implements AnalysisService {
             try (Connection conn = db.open()) {
                 conn.setAutoCommit(false);
                 try {
-                    int documentId = DocumentDao.insert(conn, userId, originalName, saved.toString());
-                    int resultId = AnalysisResultDao.insert(conn, documentId, toJson(items),
-                            translation.translatedText(), translation.explanation(),
-                            translation.summary(), translation.examQuestions());
-                    AnalysisResultDao.linkTerms(conn, resultId, saveTerms(conn, translation.terms()));
+                    UploadResult result = insert(conn, userId, originalName, saved.toString(), items, translation);
                     conn.commit();
                     stored = true;
                     if (session != null) {
-                        session.attachDocument(documentId);   // 실패해도 콘솔에만 찍힌다
+                        session.attachDocument(result.documentId());   // 실패해도 콘솔에만 찍힌다
                     }
                     if (fileHash != null) {
                         pending.remove(userId, fileHash);
                     }
                     // 5. 결과
-                    return new UploadResult(resultId, documentId, originalName, items.size());
+                    return result;
                 } catch (SQLException | RuntimeException e) {
                     conn.rollback();
                     throw e;
@@ -178,6 +174,33 @@ public final class DefaultAnalysisService implements AnalysisService {
                 deleteQuietly(folder);
             }
         }
+    }
+
+    /** 파일 없이 이미 번역·요약까지 끝난 자료(실시간 강의)를 저장한다. 이력에는 올린 문서와 똑같이 나온다. */
+    public UploadResult saveLecture(int userId, String title, List<Item> items, Translation translation)
+            throws SQLException {
+        try (Connection conn = db.open()) {
+            conn.setAutoCommit(false);
+            try {
+                UploadResult result = insert(conn, userId, title, null, items, translation);
+                conn.commit();
+                return result;
+            } catch (SQLException | RuntimeException e) {
+                conn.rollback();
+                throw e;
+            }
+        }
+    }
+
+    /** documents + analysis_results + 용어를 넣는다. commit 은 부른 쪽에서 한다. */
+    private static UploadResult insert(Connection conn, int userId, String name, String filePath,
+                                       List<Item> items, Translation translation) throws SQLException {
+        int documentId = DocumentDao.insert(conn, userId, name, filePath);
+        int resultId = AnalysisResultDao.insert(conn, documentId, toJson(items),
+                translation.translatedText(), translation.explanation(),
+                translation.summary(), translation.examQuestions());
+        AnalysisResultDao.linkTerms(conn, resultId, saveTerms(conn, translation.terms()));
+        return new UploadResult(resultId, documentId, name, items.size());
     }
 
     @Override

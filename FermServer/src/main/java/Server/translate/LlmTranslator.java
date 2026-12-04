@@ -69,9 +69,9 @@ public final class LlmTranslator implements Translator {
         List<AnalysisResultDao.Term> load() throws Exception;
     }
 
-    private final LlmClient client;
-    private final String model;
-    private final TranslationPipeline.Options options;
+    final LlmClient client;
+    final String model;
+    final TranslationPipeline.Options options;
     private final TermSource dbTerms;
     private final Path dictFile;
 
@@ -191,7 +191,7 @@ public final class LlmTranslator implements Translator {
     }
 
     /** DB 사전 + 파일 사전. 같은 한국어 용어는 DB(팀 공용) 쪽을 쓴다. 읽지 못한 쪽은 빼고 진행한다. */
-    private TermDictionary dictionary(String tag) {
+    TermDictionary dictionary(String tag) {
         Map<String, Models.Term> byKorean = new LinkedHashMap<>();
         if (dbTerms != null) {
             try {
