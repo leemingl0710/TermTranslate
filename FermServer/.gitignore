@@ -22,3 +22,6 @@ bin/
 
 # 업로드된 파일
 uploads/
+
+# 음성 인식 모델 (setup-speech 로 받음)
+models/

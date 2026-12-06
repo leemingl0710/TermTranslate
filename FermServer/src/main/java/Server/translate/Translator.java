@@ -1,6 +1,7 @@
 package Server.translate;
 
 import Server.extract.Item;
+import com.termtranslator.core.TranslationPipeline;
 
 import java.util.List;
 
@@ -14,4 +15,12 @@ import java.util.List;
 @FunctionalInterface
 public interface Translator {
     Translation translate(String fileName, List<Item> items);
+
+    /**
+     * usage: 실제 LLM HTTP 요청마다 사용량을 기록할 곳 (null 이면 기록하지 않음).
+     * 기본 구현은 기록하지 않고 위 메서드를 부른다.
+     */
+    default Translation translate(String fileName, List<Item> items, TranslationPipeline.CallListeners usage) {
+        return translate(fileName, items);
+    }
 }

@@ -8,22 +8,28 @@ import Server.extract.Item;
 import Server.extract.TextExtractor;
 import Server.translate.Translation;
 import Server.translate.Translator;
+import Server.usage.UsageSession;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Savepoint;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.IntFunction;
 
 /**
  * 업로드 처리 순서.
@@ -35,8 +41,11 @@ import java.util.UUID;
  *   <li>트랜잭션 한 번에 documents + analysis_results + terms(새 용어) + analysis_terms 저장</li>
  *   <li>result_id 반환</li>
  * </ol>
- * 2, 4 에서 실패하면 DB 에는 아무것도 남지 않고, 저장한 파일도 지운다.
- * 3(번역)이 실패해도 추출 결과는 저장한다.
+ * 2, 4 에서 실패하면 DB 에는 아무것도 남지 않고(documents 도 4 의 트랜잭션 안에서 넣으므로 함께 되돌려짐),
+ * 저장한 파일도 지운다. 3(번역)이 실패해도 추출 결과는 저장한다.
+ *
+ * <p>번역까지 끝났는데 4 에서 실패하면 추출·번역 결과를 {@link PendingAnalysisCache} 에 잠깐 보관한다.
+ * 같은 사용자가 같은 파일(SHA-256)을 다시 올리면 2, 3 을 건너뛰고 보관한 결과로 4 만 다시 한다.
  */
 public final class DefaultAnalysisService implements AnalysisService {
 
@@ -53,6 +62,9 @@ public final class DefaultAnalysisService implements AnalysisService {
     private final ConnectionFactory db;
     private final Path uploadDir;
     private final Translator translator;
+    /** 사용자 번호 → 이번 업로드의 LLM 사용량 기록 (api_logs). null 이면 기록하지 않음 */
+    private final IntFunction<UsageSession> usage;
+    private final PendingAnalysisCache pending;
 
     /** 번역 없이 (3단계를 건너뛰고) 추출 결과만 저장한다. */
     public DefaultAnalysisService(TextExtractor extractor, ConnectionFactory db, Path uploadDir) {
@@ -62,10 +74,30 @@ public final class DefaultAnalysisService implements AnalysisService {
     /** @param translator 3단계 번역·요약. null 이면 건너뛴다. */
     public DefaultAnalysisService(TextExtractor extractor, ConnectionFactory db,
                                   Path uploadDir, Translator translator) {
+        this(extractor, db, uploadDir, translator, null, new PendingAnalysisCache());
+    }
+
+    /** @param usage 사용자 번호 → LLM 사용량 기록 (null 이면 기록하지 않음) */
+    public DefaultAnalysisService(TextExtractor extractor, ConnectionFactory db,
+                                  Path uploadDir, Translator translator, IntFunction<UsageSession> usage) {
+        this(extractor, db, uploadDir, translator, usage, new PendingAnalysisCache());
+    }
+
+    /** @param pending 저장에 실패한 번역 결과를 보관할 곳 (테스트에서 시계를 바꿔 끼울 때) */
+    public DefaultAnalysisService(TextExtractor extractor, ConnectionFactory db,
+                                  Path uploadDir, Translator translator, PendingAnalysisCache pending) {
+        this(extractor, db, uploadDir, translator, null, pending);
+    }
+
+    public DefaultAnalysisService(TextExtractor extractor, ConnectionFactory db, Path uploadDir,
+                                  Translator translator, IntFunction<UsageSession> usage,
+                                  PendingAnalysisCache pending) {
+        this.usage = usage;
         this.extractor = extractor;
         this.db = db;
         this.uploadDir = uploadDir.toAbsolutePath().normalize();
         this.translator = translator;
+        this.pending = pending;
     }
 
     @Override
@@ -86,30 +118,55 @@ public final class DefaultAnalysisService implements AnalysisService {
         }
 
         boolean stored = false;
+        String fileHash = sha256(saved);   // 저장 실패 후 다시 올린 같은 파일을 알아보는 열쇠 (못 읽으면 null)
         try {
-            // 2. 추출
-            List<Item> items = extractor.extract(saved);
+            List<Item> items;
+            Translation translation;
+            UsageSession session;
+            Optional<PendingAnalysisCache.Entry> kept = fileHash == null
+                    ? Optional.empty() : pending.find(userId, fileHash);
+            if (kept.isPresent()) {
+                // 지난번에 번역까지 끝나고 저장만 실패한 파일: 추출·번역(LLM)을 다시 하지 않는다
+                System.out.println("[분석 " + originalName + "] 저장에 실패했던 번역 결과로 저장을 다시 시도합니다");
+                items = kept.get().items();
+                translation = kept.get().translation();
+                // 지난번 LLM 호출 기록(api_logs)도 이번에 저장되는 문서에 잇는다
+                session = kept.get().session();
+            } else {
+                // 2. 추출
+                items = extractor.extract(saved);
 
-            // 3. 번역·요약·개념·시험 문제·용어. DB 를 열기 전에 끝낸다 (LLM 을 기다리는 동안 연결을 잡고 있지 않도록).
-            Translation translation = translate(originalName, items);
+                // 3. 번역·요약·개념·시험 문제·용어. DB 를 열기 전에 끝낸다 (LLM 을 기다리는 동안 연결을 잡고 있지 않도록).
+                session = usage == null ? null : usage.apply(userId);
+                translation = translate(originalName, items, session);
+            }
 
             // 4. 한 트랜잭션으로 저장
             try (Connection conn = db.open()) {
                 conn.setAutoCommit(false);
                 try {
-                    int documentId = DocumentDao.insert(conn, userId, originalName, saved.toString());
-                    int resultId = AnalysisResultDao.insert(conn, documentId, toJson(items),
-                            translation.translatedText(), translation.explanation(),
-                            translation.summary(), translation.examQuestions());
-                    AnalysisResultDao.linkTerms(conn, resultId, saveTerms(conn, translation.terms()));
+                    UploadResult result = insert(conn, userId, originalName, saved.toString(), items, translation);
                     conn.commit();
                     stored = true;
+                    if (session != null) {
+                        session.attachDocument(result.documentId());   // 실패해도 콘솔에만 찍힌다
+                    }
+                    if (fileHash != null) {
+                        pending.remove(userId, fileHash);
+                    }
                     // 5. 결과
-                    return new UploadResult(resultId, documentId, originalName, items.size());
+                    return result;
                 } catch (SQLException | RuntimeException e) {
                     conn.rollback();
                     throw e;
                 }
+            } catch (SQLException | RuntimeException e) {
+                // 4 에서 실패: 번역 결과가 있으면 보관해 두고, 다시 올리면 LLM 없이 저장만 다시 한다.
+                // 오류는 그대로 던진다 (500 SERVER_ERROR → 클라이언트의 Retry Failed 대상)
+                if (fileHash != null && hasContent(translation)) {
+                    pending.put(userId, fileHash, new PendingAnalysisCache.Entry(items, translation, session));
+                }
+                throw e;
             }
         } finally {
             if (!stored) {
@@ -117,6 +174,33 @@ public final class DefaultAnalysisService implements AnalysisService {
                 deleteQuietly(folder);
             }
         }
+    }
+
+    /** 파일 없이 이미 번역·요약까지 끝난 자료(실시간 강의)를 저장한다. 이력에는 올린 문서와 똑같이 나온다. */
+    public UploadResult saveLecture(int userId, String title, List<Item> items, Translation translation)
+            throws SQLException {
+        try (Connection conn = db.open()) {
+            conn.setAutoCommit(false);
+            try {
+                UploadResult result = insert(conn, userId, title, null, items, translation);
+                conn.commit();
+                return result;
+            } catch (SQLException | RuntimeException e) {
+                conn.rollback();
+                throw e;
+            }
+        }
+    }
+
+    /** documents + analysis_results + 용어를 넣는다. commit 은 부른 쪽에서 한다. */
+    private static UploadResult insert(Connection conn, int userId, String name, String filePath,
+                                       List<Item> items, Translation translation) throws SQLException {
+        int documentId = DocumentDao.insert(conn, userId, name, filePath);
+        int resultId = AnalysisResultDao.insert(conn, documentId, toJson(items),
+                translation.translatedText(), translation.explanation(),
+                translation.summary(), translation.examQuestions());
+        AnalysisResultDao.linkTerms(conn, resultId, saveTerms(conn, translation.terms()));
+        return new UploadResult(resultId, documentId, name, items.size());
     }
 
     @Override
@@ -186,13 +270,34 @@ public final class DefaultAnalysisService implements AnalysisService {
         deleteQuietly(folder);   // 비어 있을 때만 지워진다
     }
 
+    /** 번역으로 만든 것이 하나라도 있는가 (없으면 보관할 필요 없음: 다시 해도 LLM 비용이 들지 않음) */
+    private static boolean hasContent(Translation t) {
+        return t.translatedText() != null || t.explanation() != null || t.summary() != null
+                || t.examQuestions() != null || !t.terms().isEmpty();
+    }
+
+    /** 파일 내용의 SHA-256 (16진수). 읽지 못하면 null (보관 기능만 건너뛴다). */
+    private static String sha256(Path file) {
+        try (InputStream in = Files.newInputStream(file)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                digest.update(buf, 0, n);
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (IOException | NoSuchAlgorithmException e) {
+            return null;
+        }
+    }
+
     /** 3단계. 번역기가 없거나 실패하면 빈 결과 (번역 오류로 업로드 전체가 실패하지 않게 한다). */
-    private Translation translate(String fileName, List<Item> items) {
+    private Translation translate(String fileName, List<Item> items, UsageSession session) {
         if (translator == null || items.isEmpty()) {
             return Translation.empty();
         }
         try {
-            Translation t = translator.translate(fileName, items);
+            Translation t = translator.translate(fileName, items, session);
             return t == null ? Translation.empty() : t;
         } catch (RuntimeException e) {
             System.out.println("[번역 " + fileName + "] 실패, 추출 결과만 저장합니다: " + e);

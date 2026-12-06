@@ -1,5 +1,6 @@
 package Server.http;
 
+import Server.auth.Role;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
@@ -29,13 +30,15 @@ class ApiServerAuthTest {
     private HttpServer server;
     private String base;
     private ApiServerTest.FakeService fake;
+    private ApiServerTest.FakeTerms terms;
     private FakeAuth auth;
 
     @BeforeEach
     void start() throws Exception {
         fake = new ApiServerTest.FakeService();
         auth = new FakeAuth();
-        server = ApiServer.start(0, fake, new ApiServerTest.FakeTerms(), auth, 1024, tmp);
+        terms = new ApiServerTest.FakeTerms();
+        server = ApiServer.start(0, fake, terms, auth, 1024, tmp);
         base = "http://localhost:" + server.getAddress().getPort();
     }
 
@@ -81,6 +84,7 @@ class ApiServerAuthTest {
         assertEquals(200, res.statusCode());
         String token = json(res).get("token").asText();
         assertEquals("alice", json(res).get("username").asText());
+        assertEquals("ADMIN", json(res).get("role").asText(), "화면을 맞추도록 권한도 알려 줌");
 
         assertEquals(200, call("GET", "/results", token, null).statusCode());
         assertEquals(1, fake.userId, "토큰의 주인(alice=1번) 기준으로 조회");
@@ -105,6 +109,7 @@ class ApiServerAuthTest {
         HttpResponse<String> res = call("POST", "/auth/signup", null, credentials("carol", "carolpass"));
         assertEquals(201, res.statusCode());
         String token = json(res).get("token").asText();
+        assertEquals("USER", json(res).get("role").asText(), "새로 가입하면 일반 사용자");
         assertEquals(200, call("GET", "/results", token, null).statusCode());
 
         assertEquals(409, call("POST", "/auth/signup", null, credentials("carol", "another1")).statusCode());
@@ -143,5 +148,42 @@ class ApiServerAuthTest {
         assertEquals(200, call("GET", "/results", other, null).statusCode(), "다른 로그인은 그대로");
         assertEquals(200, call("POST", "/auth/logout", null, null).statusCode(), "토큰 없이 로그아웃해도 오류 아님");
         assertNotEquals(token, other);
+    }
+
+    @Test
+    void onlyAdminCanChangeTerms() throws Exception {
+        String bob = auth.tokenFor("bob");   // 일반 사용자
+        assertEquals("USER", json(call("POST", "/auth/login", null, credentials("bob", FakeAuth.PASSWORD)))
+                .get("role").asText());
+        assertEquals(200, call("GET", "/terms", bob, null).statusCode(), "검색은 누구나");
+
+        for (String[] req : new String[][]{{"POST", "/terms", "{\"korean\":\"변형률\"}"},
+                {"PUT", "/terms/1", "{\"korean\":\"응력\",\"english\":\"x\"}"},
+                {"POST", "/terms/2/approve", null}, {"DELETE", "/terms/1", null}}) {
+            HttpResponse<String> res = call(req[0], req[1], bob, req[2]);
+            assertEquals(403, res.statusCode(), req[0] + " " + req[1]);
+            assertEquals(ApiServer.FORBIDDEN, json(res).get("error").asText());
+            assertEquals(ApiServer.ADMIN_ONLY_MESSAGE, json(res).get("message").asText());
+        }
+        assertEquals(2, terms.rows.size(), "아무것도 바뀌지 않음");
+        assertEquals("stress", terms.rows.get(0).english());
+        assertEquals(false, terms.rows.get(1).verified());
+        assertEquals(401, call("POST", "/terms", null, "{\"korean\":\"변형률\"}").statusCode(),
+                "로그인 확인이 먼저");
+
+        String alice = auth.tokenFor("alice");   // 관리자
+        assertEquals(201, call("POST", "/terms", alice, "{\"korean\":\"변형률\"}").statusCode());
+        assertEquals(200, call("POST", "/terms/2/approve", alice, null).statusCode());
+        assertEquals(200, call("DELETE", "/terms/3", alice, null).statusCode());
+    }
+
+    @Test
+    void roleChangeAppliesWithoutRelogin() throws Exception {
+        String bob = auth.tokenFor("bob");
+        assertEquals(403, call("DELETE", "/terms/1", bob, null).statusCode());
+        auth.setRole("bob", Role.ADMIN);     // 운영자가 DB 에서 올림
+        assertEquals(200, call("DELETE", "/terms/1", bob, null).statusCode(), "같은 토큰으로 바로");
+        auth.setRole("bob", Role.USER);      // 다시 내림
+        assertEquals(403, call("DELETE", "/terms/2", bob, null).statusCode());
     }
 }

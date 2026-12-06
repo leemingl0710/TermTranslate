@@ -21,6 +21,12 @@ interface TermApi {
 
     void delete(int termId) throws ApiException;
 
+    /**
+     * 로그인한 사용자가 관리자인지 (추가·수정·삭제·승인 가능). 화면을 맞추는 데만 쓰고,
+     * 관리자가 아니면 서버도 403 으로 거절한다.
+     */
+    boolean isAdmin();
+
     /** 실제 서버(ApiClient)를 쓰는 구현. */
     static TermApi of(ApiClient api) {
         return new TermApi() {
@@ -48,6 +54,11 @@ interface TermApi {
             @Override
             public void delete(int termId) throws ApiException {
                 api.deleteTerm(termId);
+            }
+
+            @Override
+            public boolean isAdmin() {
+                return api.isAdmin();
             }
         };
     }

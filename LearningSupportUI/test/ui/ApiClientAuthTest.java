@@ -85,6 +85,8 @@ class ApiClientAuthTest {
         assertEquals("alice", r.username());
         assertTrue(client.isLoggedIn());
         assertEquals("alice", client.username());
+        assertFalse(r.isAdmin(), "role 이 없는 응답(예전 서버)은 일반 사용자");
+        assertFalse(client.isAdmin());
         assertEquals("POST /auth/login | null", requests.get(0), "로그인 요청에는 토큰이 없음");
 
         client.listResults("");
@@ -147,5 +149,23 @@ class ApiClientAuthTest {
         assertEquals(409, e.getStatus());
         assertEquals("이미 있는 아이디입니다: bob", e.getMessage());
         assertFalse(client.isLoggedIn());
+    }
+
+    @Test
+    void loginReadsAdminRoleAndLogoutForgetsIt() throws Exception {
+        ApiClient.LoginResult r = new ApiClient.LoginResult("t", "boss", "ADMIN");
+        assertTrue(r.isAdmin());
+        assertFalse(new ApiClient.LoginResult("t", "bob", "USER").isAdmin());
+
+        // 실제 응답 JSON 에서 role 을 읽는지: 로그인 주소만 관리자 응답으로 바꾼 서버
+        server.removeContext("/auth/login");
+        server.createContext("/auth/login", ex -> {
+            record(ex);
+            reply(ex, 200, "{\"token\":\"tok-admin\",\"username\":\"boss\",\"role\":\"ADMIN\"}");
+        });
+        assertTrue(client.login("boss", "password1").isAdmin());
+        assertTrue(client.isAdmin());
+        client.logout();
+        assertFalse(client.isAdmin(), "로그아웃하면 관리자 표시도 지움");
     }
 }
