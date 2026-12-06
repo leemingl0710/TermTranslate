@@ -1,0 +1,12 @@
+BEGIN;
+
+CREATE TABLE document_memos (
+  document_id INT PRIMARY KEY REFERENCES documents (document_id) ON DELETE CASCADE,
+  content TEXT NOT NULL CHECK (char_length(content) BETWEEN 1 AND 10000),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON document_memos TO app_rw;
+
+COMMIT;

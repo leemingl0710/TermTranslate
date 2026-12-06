@@ -196,9 +196,11 @@ public final class ApiClient {
 
     /** 로그아웃한다. 서버에 알리지 못해도 이 앱의 토큰은 지운다. */
     public void logout() {
-        String old = token;
-        token = null;
-        username = null;
+        String old;
+        synchronized (this) {
+            old = token;
+            clearSession();
+        }
         if (old == null) {
             return;
         }
@@ -229,10 +231,22 @@ public final class ApiClient {
         onLoginRequired = action == null ? () -> { } : action;
     }
 
-    private LoginResult remember(LoginResult r) {
+    private synchronized LoginResult remember(LoginResult r) {
         token = r.token();
         username = r.username();
         return r;
+    }
+
+    private void clearSession() {
+        token = null;
+        username = null;
+    }
+
+    private synchronized void expireSession(String requestToken) {
+        if (token == requestToken) {
+            clearSession();
+            onLoginRequired.run();
+        }
     }
 
     private HttpRequest authRequest(String path, String user, String password) throws ApiException {
@@ -335,6 +349,38 @@ public final class ApiClient {
         send(req, JsonNode.class);
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Memo(@JsonProperty("content") String content) {
+    }
+
+    private record MemoResponse(@JsonProperty("memo") Memo memo) {
+    }
+
+    public Memo getMemo(int resultId) throws ApiException {
+        return send(memoRequest(resultId).GET().build(), MemoResponse.class).memo();
+    }
+
+    public Memo saveMemo(int resultId, String content) throws ApiException {
+        String json;
+        try {
+            json = JSON.writeValueAsString(Map.of("content", content));
+        } catch (IOException e) {
+            throw new ApiException(0, "BAD_REQUEST", "메모 요청을 만들 수 없습니다.");
+        }
+        HttpRequest req = memoRequest(resultId).header("Content-Type", "application/json; charset=utf-8")
+                .PUT(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8)).build();
+        return send(req, MemoResponse.class).memo();
+    }
+
+    public void deleteMemo(int resultId) throws ApiException {
+        send(memoRequest(resultId).DELETE().build(), JsonNode.class);
+    }
+
+    private HttpRequest.Builder memoRequest(int resultId) {
+        return HttpRequest.newBuilder(URI.create(baseUrl + "/results/" + resultId + "/memo"))
+                .timeout(Duration.ofSeconds(30));
+    }
+
     private HttpRequest jsonRequest(String method, String path, String korean, String english, String explanation)
             throws ApiException {
         Map<String, String> body = new LinkedHashMap<>();
@@ -400,9 +446,7 @@ public final class ApiClient {
                     err.path("message").asText("서버 오류 (" + res.statusCode() + ")"));
             if (res.statusCode() == 401 && LOGIN_REQUIRED.equals(e.getError()) && current != null) {
                 // 토큰이 만료됐거나 서버가 다시 켜짐 → 로그인 화면으로
-                token = null;
-                username = null;
-                onLoginRequired.run();
+                expireSession(current);
             }
             throw e;
         } catch (IOException e) {

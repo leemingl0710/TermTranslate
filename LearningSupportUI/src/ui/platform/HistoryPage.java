@@ -37,7 +37,7 @@ class HistoryPage extends JPanel {
     /** 삭제 확인. 테스트에서는 바꿔 끼운다. */
     private Predicate<String> confirmDelete = fileName -> JOptionPane.showConfirmDialog(this,
             "Do you want to delete this history record?\n" + fileName
-                    + "\n(The analysis result and the uploaded file are deleted.)",
+                    + "\n(The analysis result, uploaded file, and memo are deleted.)",
             "Delete History", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION;
 
     /**
