@@ -25,4 +25,12 @@ public interface TermService {
 
     /** 용어를 지운다. 없는 번호면 false. */
     boolean delete(int termId) throws SQLException;
+
+    /**
+     * 일본어·중국어·러시아어 용어 (이 PC 파일, 읽기만). 한국어·그 언어 이름·영어에 query 가 들어간 것.
+     * 언어별 용어를 쓰지 않는 구현은 빈 목록.
+     */
+    default List<Server.translate.TermLanguageStore.Entry> searchLocalized(String language, String query) {
+        return List.of();
+    }
 }

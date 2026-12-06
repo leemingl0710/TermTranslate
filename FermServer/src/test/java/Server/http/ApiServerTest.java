@@ -31,6 +31,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** HTTP 동작 테스트. DB·extractor 대신 가짜 서비스를 쓴다. */
@@ -56,6 +57,15 @@ class ApiServerTest {
         /** 마지막으로 받은 사용자 번호 (토큰의 주인이 넘어오는지 확인) */
         Integer userId;
         ExtractionException failWith;
+        /** 마지막으로 받은 번역 언어 (lang 이 없으면 null) */
+        String language;
+
+        @Override
+        public UploadResult analyze(int userId, String originalName, Path uploaded, String language)
+                throws ExtractionException {
+            this.language = language;
+            return analyze(userId, originalName, uploaded);
+        }
 
         @Override
         public UploadResult analyze(int userId, String originalName, Path uploaded) throws ExtractionException {
@@ -92,7 +102,7 @@ class ApiServerTest {
             this.userId = userId;
             listedQuery = fileQuery;
             return List.of(
-                    new ResultSummary(43, 8, "강의 2장.pdf", "2026-11-25T10:00", 120, true, 3),
+                    new ResultSummary(43, 8, "강의 2장.pdf", "2026-11-25T10:00", 120, true, 3, "ja"),
                     new ResultSummary(42, 7, "a.pdf", "2026-11-18T16:00", 1, false, 0));
         }
 
@@ -112,6 +122,13 @@ class ApiServerTest {
         final List<TermEntry> rows = new ArrayList<>(List.of(
                 new TermEntry(1, "응력", "stress", "단위 면적당 힘", true),
                 new TermEntry(2, "직렬화", "serialization", null, false)));
+        String localizedLanguage;
+
+        @Override
+        public List<Server.translate.TermLanguageStore.Entry> searchLocalized(String language, String query) {
+            localizedLanguage = language + ":" + query;
+            return List.of(new Server.translate.TermLanguageStore.Entry("응력", "応力", "stress", "単位面積あたりの力"));
+        }
         String searched;
         Boolean searchedUnverified;
 
@@ -228,6 +245,42 @@ class ApiServerTest {
     }
 
     @Test
+    void uploadPassesLanguage() throws Exception {
+        HttpResponse<String> res = http.send(withToken(HttpRequest.newBuilder(URI.create(base + "/documents?filename="
+                        + URLEncoder.encode("강의.pdf", StandardCharsets.UTF_8) + "&lang=ja")))
+                        .POST(HttpRequest.BodyPublishers.ofByteArray("%PDF-test".getBytes())).build(),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertEquals(201, res.statusCode());
+        assertEquals("ja", fake.language);
+        assertEquals("강의.pdf", fake.receivedName);
+    }
+
+    @Test
+    void uploadWithoutLanguageUsesServerDefault() throws Exception {
+        assertEquals(201, upload("강의.pdf", "%PDF-test".getBytes()).statusCode());
+        assertNull(fake.language);
+    }
+
+    @Test
+    void uploadRejectsUnknownLanguage() throws Exception {
+        HttpResponse<String> res = http.send(withToken(HttpRequest.newBuilder(URI.create(base
+                        + "/documents?filename=a.pdf&lang=fr")))
+                        .POST(HttpRequest.BodyPublishers.ofByteArray("%PDF-test".getBytes())).build(),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertEquals(400, res.statusCode());
+        assertTrue(JSON.readTree(res.body()).get("message").asText().contains("fr"));
+        assertNull(fake.receivedName, "분석을 시작하지 않음");
+    }
+
+    @Test
+    void supportedLanguages() {
+        for (String code : new String[] {"en", "ja", "zh", "ru", "JA", " ru ", null, ""}) {
+            assertTrue(Server.translate.LlmTranslator.isSupportedLanguage(code), String.valueOf(code));
+        }
+        assertFalse(Server.translate.LlmTranslator.isSupportedLanguage("fr"));
+    }
+
+    @Test
     void uploadRejectsNonPdf() throws Exception {
         HttpResponse<String> res = upload("notes.txt", "hi".getBytes());
         assertEquals(400, res.statusCode());
@@ -331,6 +384,27 @@ class ApiServerTest {
         assertEquals(120, first.get("item_count").asInt());
         assertTrue(first.get("translated").asBoolean());
         assertEquals(3, first.get("term_count").asInt());
+    }
+
+    @Test
+    void listResultsShowLanguage() throws Exception {
+        JsonNode rows = JSON.readTree(get("/results").body());
+        assertEquals("ja", rows.get(0).get("language").asText());
+        assertTrue(rows.get(1).get("language").isNull(), "모르면 null");
+    }
+
+    @Test
+    void termsByLanguage() throws Exception {
+        HttpResponse<String> res = get("/terms?lang=ja&q=" + URLEncoder.encode("応", StandardCharsets.UTF_8));
+        assertEquals(200, res.statusCode());
+        assertEquals("ja:応", terms.localizedLanguage);
+        JsonNode row = JSON.readTree(res.body()).get(0);
+        assertEquals("応力", row.get("term").asText());
+        assertEquals("stress", row.get("english").asText());
+        assertEquals("単位面積あたりの力", row.get("explanation").asText());
+
+        assertEquals(2, JSON.readTree(get("/terms?lang=en").body()).size(), "en 은 팀 공용 사전");
+        assertEquals(400, get("/terms?lang=fr").statusCode());
     }
 
     @Test

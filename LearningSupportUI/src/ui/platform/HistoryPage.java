@@ -147,7 +147,7 @@ class HistoryPage extends JPanel {
         fileName.setForeground(Theme.TITLE);
 
         JLabel status = new JLabel(describe(row));
-        status.setFont(Theme.font(Font.PLAIN, 12));
+        status.setFont(Theme.koreanFont(12));   // 日本語·中文·Русский 도 보이게
         status.setForeground(row.translated() ? Theme.SUCCESS : Theme.MUTED);
 
         JPanel infoPanel = new JPanel(new GridLayout(2, 1, 5, 5));
@@ -172,11 +172,18 @@ class HistoryPage extends JPanel {
         return item;
     }
 
-    /** "Analyzed 2026-11-25 11:57 · 803 paragraphs · Translated · 3 terms" */
+    /** "Analyzed 2026-11-25 11:57 · 803 paragraphs · Translated to 日本語 · 3 terms" */
     static String describe(ResultSummary row) {
         StringBuilder sb = new StringBuilder("Analyzed ").append(localTime(row.analyzedAt()))
-                .append(" · ").append(row.itemCount()).append(" paragraphs · ")
-                .append(row.translated() ? "Translated" : "Not translated");
+                .append(" · ").append(row.itemCount()).append(" paragraphs · ");
+        String language = Languages.label(row.language());
+        if (!row.translated()) {
+            sb.append("Not translated");
+        } else if (language == null) {
+            sb.append("Translated");   // 예전 서버라 언어를 모름
+        } else {
+            sb.append("Translated to ").append(language);
+        }
         if (row.termCount() > 0) {
             sb.append(" · ").append(row.termCount()).append(row.termCount() == 1 ? " term" : " terms");
         }

@@ -26,9 +26,17 @@ final class Theme {
         return new Font("Segoe UI", style, size);
     }
 
-    /** 한글이 들어가는 칸에 쓰는 글꼴 (맑은 고딕). */
+    /**
+     * 한글·일본어·중국어·러시아어가 들어가는 칸에 쓰는 글꼴.
+     * 자바 기본 글꼴(Dialog)은 글자마다 설치된 글꼴을 골라 쓴다: 한글은 맑은 고딕, 일본 한자·간체자는 일본어·중국어 글꼴.
+     * (맑은 고딕만 쓰면 応·単·应 같은 글자가 □ 로 나온다.)
+     */
     static Font koreanFont(int size) {
-        return new Font("Malgun Gothic", Font.PLAIN, size);
+        return koreanFont(Font.PLAIN, size);
+    }
+
+    static Font koreanFont(int style, int size) {
+        return new Font(Font.DIALOG, style, size);
     }
 
     /** 화면 바깥 틀: 연한 배경 + 안쪽 여백. */

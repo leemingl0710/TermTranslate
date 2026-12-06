@@ -47,14 +47,18 @@ public final class Models {
             if (pages.isEmpty()) throw new IllegalArgumentException("\"pages\" 배열이 비어 있음");
             List<TermEntry> newTerms = new ArrayList<>();
             for (Map<String, Object> t : Json.objList(m, "newTerms")) {
-                newTerms.add(new TermEntry(Json.str(t, "ko"), Json.str(t, "en"), Json.str(t, "easyExplanation")));
+                newTerms.add(new TermEntry(Json.str(t, "ko"), Json.str(t, "en"), Json.str(t, "easyExplanation"), Json.str(t, "term")));
             }
             return new BundleResult(pages, Json.str(m, "conceptExplanation"), Json.str(m, "bundleSummary"), newTerms);
         }
     }
 
-    /** 용어 목록 항목: 한국어 · 영어 · 쉬운 설명 */
-    public record TermEntry(String ko, String en, String easyExplanation) {}
+    /** 용어 목록 항목: 한국어 · 영어 · 쉬운 설명 · 번역 언어의 용어 이름 (영어 번역이면 빈 값) */
+    public record TermEntry(String ko, String en, String easyExplanation, String term) {
+        public TermEntry(String ko, String en, String easyExplanation) {
+            this(ko, en, easyExplanation, "");
+        }
+    }
 
     /** 복습 퀴즈 (4지선다) */
     public record Quiz(String question, List<String> options, String answer, String explanation) {}
@@ -65,7 +69,7 @@ public final class Models {
         static UnitResult fromJson(Map<String, Object> m) {
             List<TermEntry> terms = new ArrayList<>();
             for (Map<String, Object> t : Json.objList(m, "terms")) {
-                terms.add(new TermEntry(Json.str(t, "ko"), Json.str(t, "en"), Json.str(t, "easyExplanation")));
+                terms.add(new TermEntry(Json.str(t, "ko"), Json.str(t, "en"), Json.str(t, "easyExplanation"), Json.str(t, "term")));
             }
             List<Quiz> quizzes = new ArrayList<>();
             for (Map<String, Object> q : Json.objList(m, "quizzes")) {

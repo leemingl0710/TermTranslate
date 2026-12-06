@@ -39,6 +39,9 @@ class UploadPage extends JPanel {
     private final JList<String> fileList = new JList<>(fileModel);
     private final JProgressBar analysisProgressBar = new JProgressBar(0, 100);
 
+    /** Languages.ALL 과 같은 순서. 한 ButtonGroup 에 묶여 하나만 고를 수 있다. */
+    private final List<JCheckBox> languageBoxes = new ArrayList<>();
+
     private JButton selectButton;
     private JButton removeButton;
     private JButton analyzeButton;
@@ -68,8 +71,28 @@ class UploadPage extends JPanel {
     // ---------------- 화면 구성 ----------------
 
     private JPanel createHeader() {
-        return Theme.header("Upload Learning Materials", 26,
-                "Select your lecture materials (PDF, PPT, PPTX, or photos: PNG, JPG). They are analyzed in list order.", 14);
+        JPanel headerPanel = new JPanel(new BorderLayout(5, 10));
+        headerPanel.setBackground(Theme.BACKGROUND);
+        headerPanel.add(Theme.header("Upload Learning Materials", 26,
+                "Select your lecture materials (PDF, PPT, PPTX, or photos: PNG, JPG). They are analyzed in list order.", 14),
+                BorderLayout.NORTH);
+        headerPanel.add(createLanguagePanel(), BorderLayout.SOUTH);
+        return headerPanel;
+    }
+
+    /** 번역 언어 체크 목록. 하나만 고를 수 있고 기본은 English. 번역·요약·설명·문제가 모두 이 언어로 나온다. */
+    private JPanel createLanguagePanel() {
+        return Languages.checkRow("Translate to:", languageBoxes, null);
+    }
+
+    /** 지금 고른 언어 코드 (en, ja, zh, ru). */
+    String selectedLanguage() {
+        return Languages.selected(languageBoxes);
+    }
+
+    /** 테스트·외부에서 언어를 고른다. 모르는 코드는 무시한다. */
+    void selectLanguage(String code) {
+        Languages.select(languageBoxes, code);
     }
 
     private JScrollPane createFileList() {
@@ -266,6 +289,7 @@ class UploadPage extends JPanel {
         selectButton.setEnabled(!value);
         removeButton.setEnabled(!value);
         analyzeButton.setEnabled(!value);
+        languageBoxes.forEach(box -> box.setEnabled(!value));
         retryButton.setEnabled(!value && lastOutcomes != null
                 && !BatchUploader.retryTargets(lastOutcomes).isEmpty());
         setCursor(value ? Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR) : Cursor.getDefaultCursor());
@@ -284,6 +308,8 @@ class UploadPage extends JPanel {
 
         private final List<File> files;
         private final List<BatchUploader.FileOutcome> previous;
+        /** 시작할 때 고른 언어 (분석 중에는 바꿀 수 없음). 다시 시도도 지금 고른 언어로 한다. */
+        private final String language = selectedLanguage();
         private boolean serverDown;
         /** 이번에 처리한 순서 (진행률용, 작업 스레드에서만 씀) */
         private int step;
@@ -321,7 +347,7 @@ class UploadPage extends JPanel {
                     });
                 }
             };
-            BatchUploader batch = new BatchUploader(uploader);
+            BatchUploader batch = new BatchUploader(uploader.withLanguage(language));
             return previous == null ? batch.run(files, listener) : batch.retry(previous, listener);
         }
 
