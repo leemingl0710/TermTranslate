@@ -25,6 +25,8 @@ class ResultPage extends JPanel {
     private final JLabel pageLabel = new JLabel();
     private final JTextArea originalText = Theme.readOnlyText(EMPTY_TEXT);
     private final JTextArea translatedText = Theme.readOnlyText(EMPTY_TEXT);
+    /** 번역 칸 제목. 번역된 글자를 보고 언어 이름을 붙인다 (예전 결과도 그대로 맞게 나온다). */
+    private final JLabel translationTitle = new JLabel(translationTitle("en"));
     private final JTextArea explanationArea = Theme.readOnlyText(EMPTY_TEXT);
     private final JTextArea summaryArea = Theme.readOnlyText(EMPTY_TEXT);
     private final JTextArea termsArea = Theme.readOnlyText(EMPTY_TEXT);
@@ -169,8 +171,8 @@ class ResultPage extends JPanel {
         translatedText.setFont(Theme.koreanFont(14));
 
         JSplitPane comparisonPanel = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT,
-                titledBox("Original Text", originalText),
-                titledBox("English Translation", translatedText));
+                titledBox(new JLabel("Original Text"), originalText),
+                titledBox(translationTitle, translatedText));
         comparisonPanel.setResizeWeight(0.5);
         comparisonPanel.setDividerLocation(0.5);
         comparisonPanel.setPreferredSize(new Dimension(700, 400));   // 원문·번역을 넉넉히
@@ -178,9 +180,9 @@ class ResultPage extends JPanel {
         return comparisonPanel;
     }
 
-    private static JPanel titledBox(String title, JTextArea text) {
-        JLabel label = new JLabel(title);
-        label.setFont(Theme.font(Font.BOLD, 15));
+    private static JPanel titledBox(JLabel label, JTextArea text) {
+        // 日本語·中文·Русский 도 보이도록 (Segoe UI 에는 한자·가나가 없다)
+        label.setFont(Theme.koreanFont(Font.BOLD, 15));
 
         JPanel panel = new JPanel(new BorderLayout(5, 5));
         panel.setBackground(Theme.CARD);
@@ -211,6 +213,7 @@ class ResultPage extends JPanel {
         currentPage = 0;
         fileRow.setVisible(false);
         subtitleLabel.setText(EMPTY_SUBTITLE);
+        translationTitle.setText(translationTitle("en"));
         originalText.setText(EMPTY_TEXT);
         translatedText.setText(EMPTY_TEXT);
         explanationArea.setText(EMPTY_TEXT);
@@ -226,6 +229,13 @@ class ResultPage extends JPanel {
     private void display(ApiClient.AnalysisResult result) {
         current = PagedResult.of(result);
         subtitleLabel.setText(displayName(result) + "  ·  " + current.pageCount() + " pages");
+        StringBuilder translations = new StringBuilder();
+        for (PagedResult.PageView view : current.pages()) {
+            if (view.translation() != null) {
+                translations.append(view.translation()).append(' ');
+            }
+        }
+        translationTitle.setText(translationTitle(detectLanguage(translations.toString())));
         summaryArea.setText(chapterSummary(current));
         termsArea.setText(orNotAvailable(current.termsText()));
         // 글을 넣으면 커서가 글 끝으로 가서 탭이 맨 아래부터 보인다 → 맨 위로
@@ -287,6 +297,51 @@ class ResultPage extends JPanel {
         return (unit == null ? PagedResult.NOT_AVAILABLE : unit) + "\n\n" + concepts;
     }
 
+    /** 번역 칸 제목. code 는 en, ja, zh, ru. */
+    static String translationTitle(String code) {
+        return switch (code) {
+            case "ja" -> "Japanese Translation · 日本語";
+            case "zh" -> "Chinese Translation · 中文";
+            case "ru" -> "Russian Translation · Русский";
+            default -> "English Translation";
+        };
+    }
+
+    /**
+     * 번역 글이 어느 언어인지 글자 종류로 고른다: 가나가 있으면 일본어, 키릴 문자가 많으면 러시아어,
+     * 한자가 많으면 중국어, 아니면 영어. 다른 언어 번역에도 괄호 속 영어 용어와 남은 한글이 섞이므로
+     * 글자 수로 비교한다 (한글은 세지 않는다).
+     */
+    static String detectLanguage(String text) {
+        if (text == null || text.isBlank()) {
+            return "en";
+        }
+        int kana = 0, han = 0, cyrillic = 0, latin = 0;
+        for (int i = 0; i < text.length(); ) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            Character.UnicodeScript script = Character.UnicodeScript.of(cp);
+            switch (script) {
+                case HIRAGANA, KATAKANA -> kana++;
+                case HAN -> han++;
+                case CYRILLIC -> cyrillic++;
+                case LATIN -> latin++;
+                default -> { }
+            }
+        }
+        if (kana >= 3) {
+            return "ja";
+        }
+        // 한자 한 글자는 영어 몇 글자 몫이라 한자는 4배로 친다
+        if (cyrillic >= 5 && cyrillic * 2 >= latin && cyrillic >= han) {
+            return "ru";
+        }
+        if (han >= 5 && han * 4 >= latin) {
+            return "zh";
+        }
+        return "en";
+    }
+
     private static void scrollToTop(JTextArea... areas) {
         for (JTextArea a : areas) {
             a.setCaretPosition(0);
@@ -314,6 +369,10 @@ class ResultPage extends JPanel {
 
     String originalTextValue() {
         return originalText.getText();
+    }
+
+    String translationTitleText() {
+        return translationTitle.getText();
     }
 
     String translationTextValue() {

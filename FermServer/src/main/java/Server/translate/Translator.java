@@ -23,4 +23,13 @@ public interface Translator {
     default Translation translate(String fileName, List<Item> items, TranslationPipeline.CallListeners usage) {
         return translate(fileName, items);
     }
+
+    /**
+     * language 로 번역한다 (en, ja, zh, ru. null 이면 서버 기본 언어). usage 는 위와 같다.
+     * 언어를 고르지 못하는 구현(테스트용 가짜 등)은 언어를 무시하고 기본 번역을 한다.
+     */
+    default Translation translate(String fileName, List<Item> items, String language,
+                                  TranslationPipeline.CallListeners usage) {
+        return translate(fileName, items, usage);
+    }
 }

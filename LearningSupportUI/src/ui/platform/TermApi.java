@@ -27,12 +27,25 @@ interface TermApi {
      */
     boolean isAdmin();
 
+    /**
+     * 일본어·중국어·러시아어 용어 (서버 PC 에 저장된 것, 읽기만). language: ja, zh, ru.
+     * 언어별 용어를 모르는 구현(테스트용 가짜 등)은 빈 목록.
+     */
+    default List<TermEntry> searchLanguage(String language, String query) throws ApiException {
+        return List.of();
+    }
+
     /** 실제 서버(ApiClient)를 쓰는 구현. */
     static TermApi of(ApiClient api) {
         return new TermApi() {
             @Override
             public List<TermEntry> search(String query, boolean unverifiedOnly) throws ApiException {
                 return api.searchTerms(query, unverifiedOnly);
+            }
+
+            @Override
+            public List<TermEntry> searchLanguage(String language, String query) throws ApiException {
+                return api.searchTerms(query, language);
             }
 
             @Override

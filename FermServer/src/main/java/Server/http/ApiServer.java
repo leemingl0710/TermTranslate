@@ -26,6 +26,8 @@ import Server.service.TermService;
 import Server.service.UploadResult;
 import Server.translate.LlmLiveTranslator;
 import Server.translate.LlmTranslator;
+import Server.translate.TermLanguageFile;
+import Server.translate.TermLanguageStore;
 import Server.usage.ApiPrices;
 import Server.usage.ApiUsageLogger;
 import Server.usage.DbApiUsageLogger;
@@ -141,10 +143,13 @@ public final class ApiServer {
         // LLM 사용량 기록 (api_logs, db/migrations/004_api_logs.sql). 단가는 .env 의 LLM_PRICE_*_PER_M
         ApiPrices prices = ApiPrices.from(com.termtranslator.Config::get);
         ApiUsageLogger usageLog = new DbApiUsageLogger(DBConnection::getConnection);
+        // 일본어·중국어·러시아어 용어 이름·설명은 DB 구조를 바꾸지 않도록 이 PC 파일에 저장한다
+        TermLanguageStore termLanguages = new TermLanguageFile(
+                Path.of(env.get("TERM_LANGUAGES_FILE", "local-data/term-languages.json")));
         DefaultAnalysisService service = new DefaultAnalysisService(
                 extractor, DBConnection::getConnection, uploadDir, translator,
-                userId -> new UsageSession(usageLog, prices, userId));
-        TermService terms = new DefaultTermService(DBConnection::getConnection);
+                userId -> new UsageSession(usageLog, prices, userId), termLanguages);
+        TermService terms = new DefaultTermService(DBConnection::getConnection, termLanguages);
         AuthService auth = new DefaultAuthService(DBConnection::getConnection,
                 new TokenStore(Duration.ofHours(tokenHours)));
         // 실시간 강의: 번역(LLM)이 켜져 있을 때만. 음성 인식은 이 PC 에서 한다
@@ -159,6 +164,7 @@ public final class ApiServer {
         System.out.println("  로그인: 필요 (토큰 " + tokenHours + "시간 유지, 서버를 다시 켜면 다시 로그인), 업로드 최대 "
                 + maxMb + "MB");
         System.out.println("  글자 추출: " + extractorInfo);
+        System.out.println("  언어별 용어 (일본어·중국어·러시아어): " + termLanguages.describe());
         System.out.println("  번역: " + (translator == null
                 ? "꺼짐 (.env 의 LLM_BASE_URL 이 비어 있음 → 추출 결과만 저장)" : translator.describe()));
         if (translator != null) {
@@ -371,6 +377,11 @@ public final class ApiServer {
         if (!isSupported(fileName)) {
             throw new HttpError(400, "UnsupportedFormatError", "PDF·PPT·이미지(PNG, JPG) 파일만 지원합니다: " + fileName);
         }
+        // 번역 언어 (선택): en, ja, zh, ru. 없으면 서버 기본 언어 (.env 의 TRANSLATE_LANGUAGE, 기본 English)
+        String language = queryParam(ex, "lang").map(String::strip).filter(s -> !s.isEmpty()).orElse(null);
+        if (!LlmTranslator.isSupportedLanguage(language)) {
+            throw new HttpError(400, "BAD_REQUEST", "지원하지 않는 번역 언어입니다: " + language + " (en, ja, zh, ru 중 하나)");
+        }
         String declared = ex.getRequestHeaders().getFirst("Content-Length");
         if (declared != null && Long.parseLong(declared) > maxUploadBytes) {
             throw tooLarge();
@@ -382,7 +393,7 @@ public final class ApiServer {
             if (size == 0) {
                 throw new HttpError(400, "BAD_REQUEST", "파일 내용이 비어 있습니다.");
             }
-            UploadResult result = service.analyze(user.userId(), fileName, temp);
+            UploadResult result = service.analyze(user.userId(), fileName, temp, language);
             return new Response(201, result);
         } finally {
             Files.deleteIfExists(temp);   // 서비스가 옮겼으면 이미 없음
@@ -476,8 +487,18 @@ public final class ApiServer {
 
     private Response searchTerms(HttpExchange ex, User user) throws Exception {
         requireExactPath(ex, "/terms");
+        String query = queryParam(ex, "q").orElse("");
+        // lang=ja|zh|ru: 이 PC 에 저장된 그 언어의 용어 (읽기만). 없거나 en 이면 팀 공용 (영어) 사전
+        String language = queryParam(ex, "lang").map(String::strip).filter(s -> !s.isEmpty())
+                .map(s -> s.toLowerCase(java.util.Locale.ROOT)).orElse("en");
+        if (!LlmTranslator.isSupportedLanguage(language)) {
+            throw new HttpError(400, "BAD_REQUEST", "지원하지 않는 언어입니다: " + language + " (en, ja, zh, ru 중 하나)");
+        }
+        if (!language.equals("en")) {
+            return new Response(200, terms().searchLocalized(language, query));
+        }
         boolean unverifiedOnly = queryParam(ex, "unverified").map("true"::equalsIgnoreCase).orElse(false);
-        return new Response(200, terms().search(queryParam(ex, "q").orElse(""), unverifiedOnly));
+        return new Response(200, terms().search(query, unverifiedOnly));
     }
 
     private Response addTerm(HttpExchange ex, User user) throws Exception {

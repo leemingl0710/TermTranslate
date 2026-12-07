@@ -22,6 +22,15 @@ public interface AnalysisService {
      */
     UploadResult analyze(int userId, String originalName, Path uploaded) throws ExtractionException, SQLException;
 
+    /**
+     * language (en, ja, zh, ru) 로 번역·요약한다. null 이면 서버 기본 언어.
+     * 언어를 고르지 못하는 구현(테스트용 가짜 등)은 언어를 무시한다.
+     */
+    default UploadResult analyze(int userId, String originalName, Path uploaded, String language)
+            throws ExtractionException, SQLException {
+        return analyze(userId, originalName, uploaded);
+    }
+
     /** 이 사용자의 결과. 없거나 다른 사용자의 결과면 비어 있음. */
     Optional<ResultDetail> getResult(int userId, int resultId) throws SQLException;
 

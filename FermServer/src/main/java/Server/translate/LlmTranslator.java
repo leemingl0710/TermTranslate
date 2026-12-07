@@ -127,19 +127,73 @@ public final class LlmTranslator implements Translator {
                 + (dictFile == null ? "" : " | 추가 사전 " + dictFile);
     }
 
+    /** 화면에서 고를 수 있는 번역 언어: 요청 값 → 지시문에 쓰는 언어 이름 */
+    public static final Map<String, String> LANGUAGES = Map.of(
+            "en", "English",
+            "ja", "Japanese",
+            "zh", "Chinese (Simplified)",
+            "ru", "Russian");
+
+    /** 요청의 언어 값(en, ja, zh, ru)이 맞는지. null·빈 값은 기본 언어라서 맞는 것으로 본다. */
+    public static boolean isSupportedLanguage(String code) {
+        return code == null || code.isBlank() || LANGUAGES.containsKey(code.strip().toLowerCase(Locale.ROOT));
+    }
+
     @Override
     public Translation translate(String fileName, List<Item> items) {
-        return translate(fileName, items, null);
+        return translate(fileName, items, null, null);
     }
 
     /** usage: LLM HTTP 요청마다 사용량 기록 (api_logs). 데모 모드는 요청을 보내지 않으므로 기록도 없다. */
     @Override
     public Translation translate(String fileName, List<Item> items, TranslationPipeline.CallListeners usage) {
+        return translate(fileName, items, null, usage);
+    }
+
+    /**
+     * 번역문·요약·설명·퀴즈를 모두 language 로 만든다 (en, ja, zh, ru).
+     * null·빈 값이면 .env 의 TRANSLATE_LANGUAGE (기본 English). usage 는 위와 같다.
+     */
+    @Override
+    public Translation translate(String fileName, List<Item> items, String language,
+                                 TranslationPipeline.CallListeners usage) {
+        TranslationPipeline.Options options = this.options;
+        String code;
+        if (language != null && !language.isBlank()) {
+            code = language.strip().toLowerCase(Locale.ROOT);
+            String name = LANGUAGES.get(code);
+            if (name == null) {
+                throw new IllegalArgumentException("지원하지 않는 번역 언어입니다: " + language);
+            }
+            options = new TranslationPipeline.Options(options.bundleSize(), options.temperature(), options.maxTokens(),
+                    name, options.quizCount(), options.maxConsecutiveFailures(), options.totalTimeoutMin());
+        } else {
+            code = codeOf(options.explainLanguage());
+        }
+        return run(fileName, items, options, code, usage);
+    }
+
+    /** 언어 이름(English, Japanese ...) → 코드. 모르는 이름이면 영어로 본다. */
+    static String codeOf(String languageName) {
+        if (languageName == null || languageName.isBlank()) {
+            return "en";
+        }
+        for (Map.Entry<String, String> e : LANGUAGES.entrySet()) {
+            if (e.getValue().equalsIgnoreCase(languageName.strip())) {
+                return e.getKey();
+            }
+        }
+        return "en";
+    }
+
+    private Translation run(String fileName, List<Item> items, TranslationPipeline.Options options, String code,
+                            TranslationPipeline.CallListeners usage) {
         List<Page> pages = toPages(items);
         if (pages.isEmpty()) {
             return Translation.empty();
         }
         String tag = "[번역 " + fileName + "] ";
+        System.out.println(tag + "번역 언어: " + options.explainLanguage());
         TermDictionary dictionary = dictionary(tag);
         String allText = pages.stream().map(Page::text).collect(Collectors.joining("\n"));
         List<TermMatch> found = dictionary.match(allText);
@@ -160,7 +214,8 @@ public final class LlmTranslator implements Translator {
             System.out.printf(Locale.ROOT, "%s완료: 페이지 %d개, 용어 일치율 %.1f%% (%d/%d), JSON 실패 %d, 누락 페이지 %d, 새 전공용어 %d개%n",
                     tag, pages.size(), eval.termMatchRate() * 100, eval.termHits(), eval.termTotal(),
                     result.stats().jsonFailed, eval.missingPages(), newTerms.size());
-            return toTranslation(result, found, newTerms);
+            Translation translation = toTranslation(result, found, newTerms);
+            return "en".equals(code) ? translation : localize(translation, result, code);
         } catch (IOException e) {
             System.out.println(tag + "LLM 서버를 쓸 수 없어 번역을 건너뜁니다 (용어 목록만 저장): " + e.getMessage());
             return new Translation(null, null, null, null, toTerms(found, null));
@@ -290,6 +345,42 @@ public final class LlmTranslator implements Translator {
         terms.addAll(newTerms == null ? List.of() : newTerms);
         return new Translation(anyTranslated ? translated.toString() : null, orNull(explanation), orNull(summary),
                 orNull(exam), terms);
+    }
+
+    /**
+     * 영어가 아닌 번역: 용어의 그 언어 이름·설명은 localTerms 로 (이 PC 파일에 저장),
+     * 팀 DB 로 가는 용어에는 설명을 비운다 (영어 사전에 일본어 설명 등이 섞이지 않게).
+     */
+    static Translation localize(Translation t, PipelineResult result, String code) {
+        Map<String, TermEntry> llm = new HashMap<>();
+        for (BundleOutput b : result.bundles()) {
+            if (b.result() != null) {
+                for (TermEntry e : nl(b.result().newTerms())) {
+                    if (e != null && !blank(e.ko())) {
+                        llm.putIfAbsent(e.ko().strip(), e);
+                    }
+                }
+            }
+        }
+        if (result.unit() != null) {
+            for (TermEntry e : nl(result.unit().terms())) {
+                if (e != null && !blank(e.ko())) {
+                    llm.put(e.ko().strip(), e);   // 단원 요청의 설명이 문맥을 더 넓게 본다
+                }
+            }
+        }
+        List<TermLanguageStore.Entry> local = new ArrayList<>();
+        List<AnalysisResultDao.Term> shared = new ArrayList<>();
+        for (AnalysisResultDao.Term term : t.terms()) {
+            shared.add(new AnalysisResultDao.Term(term.korean(), term.english(), null));
+            TermEntry e = llm.get(term.korean().strip());
+            String name = e == null || blank(e.term()) ? null : e.term().strip();
+            String explanation = e == null || blank(e.easyExplanation()) ? null : e.easyExplanation().strip();
+            if (name != null || explanation != null) {
+                local.add(new TermLanguageStore.Entry(term.korean().strip(), name, term.english(), explanation));
+            }
+        }
+        return new Translation(t.translatedText(), t.explanation(), t.summary(), t.examQuestions(), shared, code, local);
     }
 
     /** 퀴즈 문제 → 체크리스트 → 정답 순서 (문제를 풀기 전에 정답이 보이지 않게) */

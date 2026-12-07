@@ -22,9 +22,21 @@ public final class DefaultTermService implements TermService {
     static final int MAX_ROWS = 500;
 
     private final ConnectionFactory db;
+    /** 일본어·중국어·러시아어 용어 (이 PC 파일). null 이면 빈 목록. */
+    private final Server.translate.TermLanguageStore termLanguages;
 
     public DefaultTermService(ConnectionFactory db) {
+        this(db, null);
+    }
+
+    public DefaultTermService(ConnectionFactory db, Server.translate.TermLanguageStore termLanguages) {
         this.db = db;
+        this.termLanguages = termLanguages;
+    }
+
+    @Override
+    public List<Server.translate.TermLanguageStore.Entry> searchLocalized(String language, String query) {
+        return termLanguages == null ? List.of() : termLanguages.search(language, query);
     }
 
     @Override

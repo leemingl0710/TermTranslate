@@ -10,18 +10,28 @@ import java.util.stream.Collectors;
  * LLM 프롬프트 생성.
  * 지시문은 영어로 작성한다 (중간 크기 오픈 모델은 영어 지시를 더 안정적으로 따름).
  *
- * 번역(translation)은 항상 쉬운 영어이고, 요약·연결·개념 설명·체크리스트·퀴즈는
- * explainLanguage (기본 English) 로 만든다 → "다국어 설명 지원" 기능.
+ * 번역(translation)과 요약·연결·개념 설명·체크리스트·퀴즈를 모두 explainLanguage (기본 English) 로 만든다
+ * → "다국어 번역·설명 지원" 기능 (예: English, Japanese, Chinese (Simplified), Russian).
+ * 영어가 아닐 때는 전공용어 뒤에 사전의 영어 표준 용어를 괄호로 붙이게 한다 (예: 応力 (stress)).
+ * 그래서 사전에 영어 번역만 있어도 용어를 지키게 할 수 있고, 용어 일치율 검사(영어 용어가 있는지)도 그대로 쓴다.
  * 다음 묶음에 넘기는 bundleSummary 는 문맥 품질을 위해 항상 영어.
  */
 public final class PromptBuilder {
 
-    public static final String SYSTEM = """
-            You are a study assistant for international university students who study their major in Korea.
-            You translate Korean lecture materials into clear, easy English (CEFR B1-B2: short sentences, common words),
-            while keeping technical terms precise and consistent with the given glossary.
-            Never leave Korean text in the English translation.
-            Always reply with a single valid JSON object and nothing else (no markdown, no code fences).""";
+    /** 영어로 번역할 때의 시스템 지시문 (다른 언어는 {@link #system(String)}) */
+    public static final String SYSTEM = system(null);
+
+    /** 시스템 지시문. language 가 비었거나 English 면 쉬운 영어, 아니면 그 언어로 쉽게 번역한다. */
+    public static String system(String language) {
+        String target = isEnglish(language) ? "English" : language.trim();
+        String easy = isEnglish(language) ? "clear, easy English (CEFR B1-B2: short sentences, common words)"
+                : "clear, easy " + target + " (short sentences, common words a university student knows)";
+        return "You are a study assistant for international university students who study their major in Korea.\n"
+                + "You translate Korean lecture materials into " + easy + ",\n"
+                + "while keeping technical terms precise and consistent with the given glossary.\n"
+                + "Never leave Korean text in the " + target + " translation.\n"
+                + "Always reply with a single valid JSON object and nothing else (no markdown, no code fences).";
+    }
 
     private static final int MAX_UNIT_TERMS = 30;
     /** 묶음 하나에서 받는 새 전공용어 후보 최대 개수 */
@@ -37,7 +47,12 @@ public final class PromptBuilder {
         return isEnglish(lang) ? "easy English" : "easy " + lang.trim();
     }
 
-    /** 묶음 요청: 쉬운 영어 번역 + 3줄 요약 + 페이지 간 연관 + 개념 설명 + 묶음 요약 + 새 전공용어 후보 */
+    /** 번역문 언어 이름 (지시문에 들어감) */
+    private static String translationTarget(String lang) {
+        return isEnglish(lang) ? "easy ENGLISH" : "easy " + lang.trim().toUpperCase(java.util.Locale.ROOT);
+    }
+
+    /** 묶음 요청: 쉬운 번역(고른 언어) + 3줄 요약 + 페이지 간 연관 + 개념 설명 + 묶음 요약 + 새 전공용어 후보 */
     public static String bundlePrompt(List<Page> pages, List<TermMatch> terms, String previousSummary, String explainLanguage) {
         String pageNumbers = pages.stream().map(p -> String.valueOf(p.number())).collect(Collectors.joining(", "));
         String lang = langNote(explainLanguage);
@@ -46,8 +61,13 @@ public final class PromptBuilder {
         sb.append("## Task\nProcess the Korean lecture pages below.\n");
         sb.append("Explanation language: ").append(lang).append("\n\n");
         sb.append("For EACH page:\n");
-        sb.append("1. \"translation\": Translate the whole page into easy ENGLISH. Keep every fact, formula, number, code and example. ")
+        sb.append("1. \"translation\": Translate the whole page into ").append(translationTarget(explainLanguage))
+          .append(". Keep every fact, formula, number, code and example. ")
           .append("Do not skip or shorten content.\n");
+        if (!isEnglish(explainLanguage)) {
+          sb.append("   After each technical term in the translation, put its standard English term in parentheses, ")
+            .append("e.g. a term for 응력 is followed by (stress). Code stays as it is.\n");
+        }
         sb.append("2. \"summary\": Exactly 3 short sentences in ").append(lang).append(" with the key points of the page.\n");
         sb.append("3. \"linksToPrevious\": 1-2 sentences in ").append(lang)
           .append(" on how this page uses or builds on concepts from earlier pages ")
@@ -62,6 +82,7 @@ public final class PromptBuilder {
           .append("   - \"ko\": the Korean term copied EXACTLY as it is written in the pages (a noun or short noun phrase).\n")
           .append("   - \"en\": the standard English term used in textbooks of this subject.\n")
           .append("   - \"easyExplanation\": ONE short sentence in ").append(lang).append(" explaining the meaning.\n")
+          .append(localTermRule(explainLanguage))
           .append("   Include only words a student must learn as subject vocabulary (e.g. 예외 처리, 직렬화, 응력).\n")
           .append("   Do NOT include: everyday words (파일, 방법, 예제, 실습, 내용, 프로그램), names of people, schools or products, ")
           .append("code identifiers (variable, method or class names), numbers, dates, or whole sentences. ")
@@ -74,9 +95,23 @@ public final class PromptBuilder {
 
         if (!terms.isEmpty()) {
             sb.append("## Required terminology\n");
-            sb.append("These Korean terms MUST be translated with exactly the given English term:\n");
+            if (isEnglish(explainLanguage)) {
+                sb.append("These Korean terms MUST be translated with exactly the given English term:\n");
+            } else {
+                // "한국어 -> 영어" 만 주면 모델이 "수직응력 (Normal stress)" 처럼 한국어를 그대로 베낀다
+                String target = explainLanguage.trim();
+                sb.append("Write each Korean term below as the standard ").append(target)
+                  .append(" term, then the given English term in parentheses, e.g. \"<").append(target)
+                  .append(" term> (English term)\". NEVER copy the Korean term itself into the output.\n");
+            }
             for (TermMatch m : terms) {
-                sb.append("- ").append(m.term().ko()).append(" -> ").append(m.term().primaryEnglish());
+                sb.append("- ").append(m.term().ko()).append(" -> ");
+                if (!isEnglish(explainLanguage)) {
+                    sb.append("<").append(explainLanguage.trim()).append(" term> (")
+                      .append(m.term().primaryEnglish()).append(")");
+                } else {
+                    sb.append(m.term().primaryEnglish());
+                }
                 if (!m.term().description().isBlank()) sb.append("  (meaning: ").append(m.term().description()).append(")");
                 sb.append('\n');
             }
@@ -95,7 +130,7 @@ public final class PromptBuilder {
         sb.append("## Output format\n");
         sb.append("{\"pages\":[{\"page\":1,\"translation\":\"...\",\"summary\":[\"...\",\"...\",\"...\"],\"linksToPrevious\":\"...\"}],");
         sb.append("\"conceptExplanation\":\"...\",\"bundleSummary\":\"...\",");
-        sb.append("\"newTerms\":[{\"ko\":\"...\",\"en\":\"...\",\"easyExplanation\":\"...\"}]}\n");
+        sb.append("\"newTerms\":[{\"ko\":\"...\",\"en\":\"...\",\"easyExplanation\":\"...\"").append(localTermField(explainLanguage)).append("}]}\n");
         sb.append("Return one object in \"pages\" for every page number: ").append(pageNumbers).append(".\n");
         return sb.toString();
     }
@@ -111,6 +146,7 @@ public final class PromptBuilder {
         sb.append("3. \"terms\": For every glossary term below, give {\"ko\",\"en\",\"easyExplanation\"}. ");
         sb.append("easyExplanation is ONE short sentence in ").append(lang).append(" explaining the meaning in the context of this unit. ");
         sb.append("Keep \"ko\" and \"en\" exactly as given.\n");
+        sb.append(localTermRule(explainLanguage));
         sb.append("4. \"checklist\": 8-12 self-check items for exam review in ").append(lang);
         sb.append(isEnglish(explainLanguage)
                 ? ", each starting with \"I can\" (e.g. \"I can explain the difference between stress and strain.\").\n"
@@ -140,12 +176,41 @@ public final class PromptBuilder {
 
         sb.append("## Output format\n");
         sb.append("{\"unitSummary\":\"...\",\"keyConcepts\":[\"...\"],");
-        sb.append("\"terms\":[{\"ko\":\"...\",\"en\":\"...\",\"easyExplanation\":\"...\"}],\"checklist\":[\"I can ...\"]");
+        sb.append("\"terms\":[{\"ko\":\"...\",\"en\":\"...\",\"easyExplanation\":\"...\"").append(localTermField(explainLanguage))
+          .append("}],\"checklist\":[\"I can ...\"]");
         if (quizCount > 0) {
             sb.append(",\"quizzes\":[{\"question\":\"...\",\"options\":[\"...\",\"...\",\"...\",\"...\"],\"answer\":\"...\",\"explanation\":\"...\"}]");
         }
         sb.append("}\n");
         return sb.toString();
+    }
+
+    /**
+     * 번역문에 한국어가 남았을 때 다시 보내는 묶음 요청: 원래 요청 + 남은 한국어 예시와 고칠 점.
+     * @param leftovers 번역문에 남아 있던 한국어 낱말 몇 개
+     */
+    public static String koreanLeftoverRetry(String bundlePrompt, String explainLanguage, List<String> leftovers) {
+        String target = isEnglish(explainLanguage) ? "English" : explainLanguage.trim();
+        return bundlePrompt + "\n## Correction\n"
+                + "A previous answer left Korean words untranslated, for example: " + String.join(", ", leftovers) + ".\n"
+                + "Write EVERY sentence and every technical term in " + target
+                + " (\"translation\", \"summary\", \"linksToPrevious\", \"conceptExplanation\"). "
+                + (isEnglish(explainLanguage) ? "" : "Keep the English term in parentheses after each technical term. ")
+                + "Do not write any Korean, except Korean text inside quoted strings in program code.\n";
+    }
+
+    /** 영어가 아닌 언어면 용어마다 그 언어의 이름("term")도 받는다 (언어별 용어 사전에 쓴다). */
+    private static String localTermRule(String explainLanguage) {
+        if (isEnglish(explainLanguage)) {
+            return "";
+        }
+        String target = explainLanguage.trim();
+        return "   - \"term\": the standard " + target + " term used in textbooks of this subject, written in "
+                + target + " (not Korean, not English).\n";
+    }
+
+    private static String localTermField(String explainLanguage) {
+        return isEnglish(explainLanguage) ? "" : ",\"term\":\"...\"";
     }
 
     public static String jsonRetryMessage() {

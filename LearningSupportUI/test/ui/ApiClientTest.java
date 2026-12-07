@@ -27,6 +27,7 @@ class ApiClientTest {
     private ApiClient client;
     private String receivedName;
     private byte[] receivedBody;
+    private String receivedLang;
 
     private static void reply(com.sun.net.httpserver.HttpExchange ex, int status, String json) throws java.io.IOException {
         byte[] b = json.getBytes(StandardCharsets.UTF_8);
@@ -43,7 +44,10 @@ class ApiClientTest {
         server.createContext("/health", ex -> reply(ex, 200, "{\"status\":\"ok\"}"));
         server.createContext("/documents", ex -> {
             String q = ex.getRequestURI().getRawQuery();
-            receivedName = URLDecoder.decode(q.substring(q.indexOf('=') + 1), StandardCharsets.UTF_8);
+            int amp = q.indexOf("&lang=");
+            receivedLang = amp < 0 ? null : q.substring(amp + "&lang=".length());
+            receivedName = URLDecoder.decode(q.substring(q.indexOf('=') + 1, amp < 0 ? q.length() : amp),
+                    StandardCharsets.UTF_8);
             receivedBody = ex.getRequestBody().readAllBytes();
             if (receivedName.startsWith("enc")) {
                 reply(ex, 400, "{\"error\":\"EncryptedFileError\",\"message\":\"암호가 걸린 PDF입니다: enc.pdf\"}");
@@ -80,6 +84,16 @@ class ApiClientTest {
         assertEquals(2, r.itemCount());
         assertEquals("강의 1장.pdf", receivedName);   // 공백이 + 로 바뀌지 않아야 함
         assertEquals("%PDF-test", new String(receivedBody));
+    }
+
+    @Test
+    void uploadSendsLanguage(@TempDir Path tmp) throws Exception {
+        Path pdf = Files.writeString(tmp.resolve("강의 1장.pdf"), "%PDF-test");
+        client.upload(pdf, "ja");
+        assertEquals("ja", receivedLang);
+        assertEquals("강의 1장.pdf", receivedName);
+        client.upload(pdf);
+        assertNull(receivedLang, "언어를 안 고르면 lang 을 보내지 않음 (서버 기본값)");
     }
 
     @Test

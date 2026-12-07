@@ -144,7 +144,14 @@ public final class ApiClient {
             @JsonProperty("analyzed_at") String analyzedAt,
             @JsonProperty("item_count") int itemCount,
             @JsonProperty("translated") boolean translated,
-            @JsonProperty("term_count") int termCount) {
+            @JsonProperty("term_count") int termCount,
+            @JsonProperty("language") String language) {
+
+        /** language: 번역 언어 코드 (en, ja, zh, ru). 예전 서버거나 번역이 없으면 null */
+        public ResultSummary(int resultId, int documentId, String fileName, String analyzedAt,
+                             int itemCount, boolean translated, int termCount) {
+            this(resultId, documentId, fileName, analyzedAt, itemCount, translated, termCount, null);
+        }
     }
 
     /**
@@ -158,10 +165,15 @@ public final class ApiClient {
             @JsonProperty("korean") String korean,
             @JsonProperty("english") String english,
             @JsonProperty("explanation") String explanation,
-            @JsonProperty("verified") Boolean verified) {
+            @JsonProperty("verified") Boolean verified,
+            @JsonProperty("term") String term) {
 
         public TermEntry(int termId, String korean, String english, String explanation) {
             this(termId, korean, english, explanation, true);
+        }
+
+        public TermEntry(int termId, String korean, String english, String explanation, Boolean verified) {
+            this(termId, korean, english, explanation, verified, null);
         }
 
         /** 자동으로 들어와 아직 사람이 확인하지 않은 용어인가 */
@@ -289,13 +301,23 @@ public final class ApiClient {
 
     // ---------------- 업로드·결과 ----------------
 
-    /** 파일을 올리고 분석이 끝날 때까지 기다린다. */
+    /** 파일을 올리고 분석이 끝날 때까지 기다린다 (번역 언어는 서버 기본값). */
     public UploadResult upload(Path file) throws ApiException {
+        return upload(file, null);
+    }
+
+    /**
+     * 파일을 올리고 분석이 끝날 때까지 기다린다.
+     * @param language 번역·요약 언어: en, ja, zh, ru (null 이면 서버 기본값, 보통 영어)
+     */
+    public UploadResult upload(Path file, String language) throws ApiException {
         String name = URLEncoder.encode(file.getFileName().toString(), StandardCharsets.UTF_8)
                 .replace("+", "%20");
+        String lang = language == null || language.isBlank() ? ""
+                : "&lang=" + URLEncoder.encode(language.strip(), StandardCharsets.UTF_8);
         HttpRequest req;
         try {
-            req = HttpRequest.newBuilder(URI.create(baseUrl + "/documents?filename=" + name))
+            req = HttpRequest.newBuilder(URI.create(baseUrl + "/documents?filename=" + name + lang))
                     // 스캔 PDF 의 글자 인식 + AI 번역·요약(묶음마다 LLM 호출)까지 기다린다
                     .timeout(Duration.ofMinutes(30))
                     .header("Content-Type", "application/octet-stream")
@@ -372,6 +394,18 @@ public final class ApiClient {
         if (unverifiedOnly) {
             q += (q.isEmpty() ? "?" : "&") + "unverified=true";
         }
+        HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/terms" + q))
+                .timeout(Duration.ofSeconds(30)).GET().build();
+        return send(req, new TypeReference<List<TermEntry>>() { });
+    }
+
+    /**
+     * 일본어·중국어·러시아어 용어 (서버 PC 에 저장된 것, 읽기만). language: ja, zh, ru.
+     * term 에 그 언어의 용어 이름, explanation 에 그 언어의 설명이 들어 있다.
+     */
+    public List<TermEntry> searchTerms(String query, String language) throws ApiException {
+        String q = query(query);
+        q += (q.isEmpty() ? "?" : "&") + "lang=" + URLEncoder.encode(language, StandardCharsets.UTF_8);
         HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/terms" + q))
                 .timeout(Duration.ofSeconds(30)).GET().build();
         return send(req, new TypeReference<List<TermEntry>>() { });

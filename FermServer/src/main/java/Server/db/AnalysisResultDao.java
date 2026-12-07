@@ -88,10 +88,16 @@ public final class AnalysisResultDao {
         }
     }
 
-    /** 이력 화면 한 줄: 결과 번호, 파일 이름, 분석 시각, 문단 수, 번역 여부, 용어 수. */
+    /**
+     * 이력 화면 한 줄: 결과 번호, 파일 이름, 분석 시각, 문단 수, 번역 여부, 용어 수,
+     * 번역문 앞부분 (번역 언어를 알아내는 데 씀, 번역이 없으면 null).
+     */
     public record Summary(int resultId, int documentId, String fileName, LocalDateTime analyzedAt,
-                          int itemCount, boolean translated, int termCount) {
+                          int itemCount, boolean translated, int termCount, String translatedHead) {
     }
+
+    /** 번역 언어를 알아내려고 읽는 번역문 앞부분 길이. */
+    static final int TRANSLATED_HEAD = 3000;
 
     /** 결과가 속한 문서 (삭제용). filePath 는 업로드 폴더 안 저장 위치. */
     public record DocumentRef(int documentId, String filePath) {
@@ -108,7 +114,8 @@ public final class AnalysisResultDao {
         String sql = "SELECT r.result_id, r.document_id, d.file_name, r.analyzed_at, "
                 + "CASE WHEN jsonb_typeof(r.source_text) = 'array' THEN jsonb_array_length(r.source_text) ELSE 0 END, "
                 + "r.translated_text IS NOT NULL, "
-                + "(SELECT count(*) FROM analysis_terms t WHERE t.result_id = r.result_id) "
+                + "(SELECT count(*) FROM analysis_terms t WHERE t.result_id = r.result_id), "
+                + "left(r.translated_text, " + TRANSLATED_HEAD + ") "
                 + "FROM analysis_results r JOIN documents d ON d.document_id = r.document_id "
                 + "WHERE d.user_id = ? "
                 + (filter ? "AND d.file_name ILIKE ? ESCAPE '\\' " : "")
@@ -126,7 +133,7 @@ public final class AnalysisResultDao {
                     Timestamp at = rs.getTimestamp(4);
                     rows.add(new Summary(rs.getInt(1), rs.getInt(2), rs.getString(3),
                             at == null ? null : at.toLocalDateTime(),
-                            rs.getInt(5), rs.getBoolean(6), rs.getInt(7)));
+                            rs.getInt(5), rs.getBoolean(6), rs.getInt(7), rs.getString(8)));
                 }
             }
         }
