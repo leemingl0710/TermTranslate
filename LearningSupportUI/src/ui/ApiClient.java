@@ -116,7 +116,16 @@ public final class ApiClient {
             @JsonProperty("analyzed_at") String analyzedAt,
             @JsonProperty("item_count") int itemCount,
             @JsonProperty("translated") boolean translated,
-            @JsonProperty("term_count") int termCount) {
+            @JsonProperty("term_count") int termCount,
+            @JsonProperty("category") String category) {
+
+        public ResultSummary(int resultId, int documentId,
+                             String fileName, String analyzedAt,
+                             int itemCount, boolean translated,
+                             int termCount) {
+            this(resultId, documentId, fileName, analyzedAt,
+                 itemCount, translated, termCount, "Uncategorized");
+        }
     }
 
     /**
@@ -254,11 +263,21 @@ public final class ApiClient {
 
     /** 파일을 올리고 분석이 끝날 때까지 기다린다. */
     public UploadResult upload(Path file) throws ApiException {
+        return upload(file, "Uncategorized");
+    }
+
+    public UploadResult upload(Path file, String category) throws ApiException {
+
+        String encodedCategory = URLEncoder.encode(
+                category == null || category.isBlank()
+                        ? "Uncategorized" : category.strip(),
+                StandardCharsets.UTF_8).replace("+", "%20");
         String name = URLEncoder.encode(file.getFileName().toString(), StandardCharsets.UTF_8)
                 .replace("+", "%20");
         HttpRequest req;
         try {
-            req = HttpRequest.newBuilder(URI.create(baseUrl + "/documents?filename=" + name))
+            req = HttpRequest.newBuilder(URI.create(baseUrl + "/documents?filename=" + name
+                    + "&category=" + encodedCategory))
                     // 스캔 PDF 의 글자 인식 + AI 번역·요약(묶음마다 LLM 호출)까지 기다린다
                     .timeout(Duration.ofMinutes(30))
                     .header("Content-Type", "application/octet-stream")

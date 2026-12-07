@@ -69,7 +69,17 @@ public final class DefaultAnalysisService implements AnalysisService {
     }
 
     @Override
-    public UploadResult analyze(int userId, String originalName, Path uploaded) throws ExtractionException, SQLException {
+    public UploadResult analyze(int userId, String originalName,
+                                Path uploaded)
+            throws ExtractionException, SQLException {
+
+        return analyze(userId, originalName, uploaded, "Uncategorized");
+    }
+
+    @Override
+    public UploadResult analyze(int userId, String originalName,
+                                Path uploaded, String category)
+            throws ExtractionException, SQLException {
         // 1. 저장: uploads/<무작위 폴더>/<원래 이름> (같은 이름끼리 겹치지 않고, 추출 결과에도 원래 이름이 남음)
         //    파일 이름에 경로 문자(/ \ : 등)가 섞여 있어도 업로드 폴더 밖으로 나가지 않게 정리
         String safeName = originalName.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
@@ -97,7 +107,7 @@ public final class DefaultAnalysisService implements AnalysisService {
             try (Connection conn = db.open()) {
                 conn.setAutoCommit(false);
                 try {
-                    int documentId = DocumentDao.insert(conn, userId, originalName, saved.toString());
+                	int documentId = DocumentDao.insert(conn, userId, originalName, saved.toString(), category);
                     int resultId = AnalysisResultDao.insert(conn, documentId, toJson(items),
                             translation.translatedText(), translation.explanation(),
                             translation.summary(), translation.examQuestions());
@@ -140,7 +150,7 @@ public final class DefaultAnalysisService implements AnalysisService {
             return AnalysisResultDao.listByUser(conn, userId, fileQuery, MAX_HISTORY).stream()
                     .map(s -> new ResultSummary(s.resultId(), s.documentId(), s.fileName(),
                             s.analyzedAt() == null ? null : s.analyzedAt().toString(),
-                            s.itemCount(), s.translated(), s.termCount()))
+                            		s.itemCount(), s.translated(), s.termCount(), s.category()))
                     .toList();
         }
     }

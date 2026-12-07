@@ -34,6 +34,9 @@ class HistoryPage extends JPanel {
     private final JLabel statusLabel = new JLabel(" ");
     /** 지금 목록에 보이는 이력 (테스트에서 확인용). */
     private final List<ResultSummary> shown = new ArrayList<>();
+    private final JComboBox<String> categoryBox = new JComboBox<>();
+    private final List<ResultSummary> allRows = new ArrayList<>();
+    private boolean updatingCategories = false;
     /** 삭제 확인. 테스트에서는 바꿔 끼운다. */
     private Predicate<String> confirmDelete = fileName -> JOptionPane.showConfirmDialog(this,
             "Do you want to delete this history record?\n" + fileName
@@ -77,6 +80,7 @@ class HistoryPage extends JPanel {
         searchField.addActionListener(e -> refresh());
         resetButton.addActionListener(e -> {
             searchField.setText("");
+            categoryBox.setSelectedItem("All Categories");
             refresh();
         });
         refreshButton.addActionListener(e -> refresh());
@@ -88,6 +92,18 @@ class HistoryPage extends JPanel {
         searchPanel.add(searchButton);
         searchPanel.add(resetButton);
         searchPanel.add(refreshButton);
+        
+        categoryBox.addItem("All Categories");
+        categoryBox.setPreferredSize(new Dimension(160, 30));
+
+        categoryBox.addActionListener(e -> {
+            if (!updatingCategories) {
+                filterByCategory();
+            }
+        });
+
+        searchPanel.add(new JLabel("Category:"));
+        searchPanel.add(categoryBox);
 
         JPanel headerPanel = new JPanel(new BorderLayout(5, 10));
         headerPanel.setBackground(Theme.BACKGROUND);
@@ -108,6 +124,12 @@ class HistoryPage extends JPanel {
 
     /** 로그아웃할 때: 앞사람의 목록과 검색어를 지운다. */
     void clear() {
+    	allRows.clear();
+
+    	updatingCategories = true;
+    	categoryBox.removeAllItems();
+    	categoryBox.addItem("All Categories");
+    	updatingCategories = false;
         searchField.setText("");
         shown.clear();
         historyPanel.removeAll();
@@ -116,7 +138,66 @@ class HistoryPage extends JPanel {
         showStatus(" ", false);
     }
 
+    private String categoryOf(ResultSummary row) {
+        return row.category() == null || row.category().isBlank()
+                ? "Uncategorized" : row.category();
+    }
+
     private void showRows(List<ResultSummary> rows) {
+        allRows.clear();
+        allRows.addAll(rows);
+
+        String selected = (String) categoryBox.getSelectedItem();
+
+        java.util.Set<String> categories = new java.util.TreeSet<>();
+
+        if (!searchField.getText().isBlank()) {
+            for (int i = 1; i < categoryBox.getItemCount(); i++) {
+                categories.add(categoryBox.getItemAt(i));
+            }
+        }
+
+        for (ResultSummary row : rows) {
+            categories.add(categoryOf(row));
+        }
+
+        updatingCategories = true;
+
+        categoryBox.removeAllItems();
+        categoryBox.addItem("All Categories");
+
+        for (String category : categories) {
+            categoryBox.addItem(category);
+        }
+
+        if (categories.contains(selected)) {
+            categoryBox.setSelectedItem(selected);
+        } else {
+            categoryBox.setSelectedItem("All Categories");
+        }
+
+        updatingCategories = false;
+
+        filterByCategory();
+    }
+
+    private void filterByCategory() {
+        String selected = (String) categoryBox.getSelectedItem();
+
+        List<ResultSummary> filtered = new ArrayList<>();
+
+        for (ResultSummary row : allRows) {
+            if (selected == null
+                    || "All Categories".equals(selected)
+                    || categoryOf(row).equals(selected)) {
+                filtered.add(row);
+            }
+        }
+
+        renderRows(filtered);
+    }
+
+    private void renderRows(List<ResultSummary> rows) {
         shown.clear();
         shown.addAll(rows);
         historyPanel.removeAll();
@@ -146,7 +227,8 @@ class HistoryPage extends JPanel {
         fileName.setFont(Theme.koreanFont(15).deriveFont(Font.BOLD));
         fileName.setForeground(Theme.TITLE);
 
-        JLabel status = new JLabel(describe(row));
+        JLabel status = new JLabel(
+                "Category: " + categoryOf(row) + " | " + describe(row));
         status.setFont(Theme.font(Font.PLAIN, 12));
         status.setForeground(row.translated() ? Theme.SUCCESS : Theme.MUTED);
 

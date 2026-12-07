@@ -46,6 +46,7 @@ class UploadPage extends JPanel {
     private JButton analyzeButton;
     private JButton retryButton;
     private boolean running;
+    private String batchCategory = "Uncategorized";
     /** 마지막 분석의 파일별 결과 (selectedFiles 와 같은 순서). 목록을 바꾸면 비운다. */
     private List<BatchUploader.FileOutcome> lastOutcomes;
 
@@ -70,16 +71,16 @@ class UploadPage extends JPanel {
     // ---------------- 화면 구성 ----------------
 
     private JPanel createHeader() {
-        chapterBox.addItem("Select Chapter");
+    	chapterBox.addItem("Uncategorized");
         chapterBox.setPreferredSize(new Dimension(250, 35));
         chapterBox.setFont(Theme.koreanFont(14));
 
-        JButton chapterButton = Theme.button("Create Chapter", 13, null);
+        JButton chapterButton = Theme.button("Create Category", 13, null);
         chapterButton.addActionListener(e -> createChapter());
 
         JPanel chapterPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 5));
         chapterPanel.setBackground(Theme.BACKGROUND);
-        chapterPanel.add(new JLabel("Chapter:"));
+        chapterPanel.add(new JLabel("Category:"));
         chapterPanel.add(chapterBox);
         chapterPanel.add(chapterButton);
 
@@ -243,6 +244,11 @@ class UploadPage extends JPanel {
             return;
         }
         List<File> files = new ArrayList<>(selectedFiles); // 지금 목록 순서를 고정
+        batchCategory = (String) chapterBox.getSelectedItem();
+
+        if (batchCategory == null || batchCategory.isBlank()) {
+            batchCategory = "Uncategorized";
+        }
         for (int i = 0; i < files.size(); i++) {
             fileStatuses.set(i, WAITING);
         }
@@ -286,6 +292,7 @@ class UploadPage extends JPanel {
 
     private void setRunning(boolean value) {
         running = value;
+        chapterBox.setEnabled(!value);
         selectButton.setEnabled(!value);
         removeButton.setEnabled(!value);
         analyzeButton.setEnabled(!value);
@@ -344,7 +351,7 @@ class UploadPage extends JPanel {
                     });
                 }
             };
-            BatchUploader batch = new BatchUploader(uploader);
+            BatchUploader batch = new BatchUploader(uploader, batchCategory);
             return previous == null ? batch.run(files, listener) : batch.retry(previous, listener);
         }
 
@@ -418,24 +425,39 @@ class UploadPage extends JPanel {
     }
 
     private void createChapter() {
-        String chapterName = JOptionPane.showInputDialog(this, "Enter a chapter name:",
-                "Create Chapter", JOptionPane.PLAIN_MESSAGE);
+    	if (running) {
+    	    return;
+    	}
+        String chapterName = JOptionPane.showInputDialog(this, "Enter a category name:",
+                "Create Category", JOptionPane.PLAIN_MESSAGE);
         if (chapterName == null) {
             return;
         }
         chapterName = chapterName.trim();
+        if (chapterName.codePointCount(0, chapterName.length()) > 100) {
+            JOptionPane.showMessageDialog(this,
+                    "Category name must be 100 characters or less.");
+            return;
+        }
+
+        if (chapterName.equalsIgnoreCase("Uncategorized")
+                || chapterName.equalsIgnoreCase("All Categories")) {
+            JOptionPane.showMessageDialog(this,
+                    "This category name is reserved.");
+            return;
+        }
         if (chapterName.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Please enter a chapter name.");
+            JOptionPane.showMessageDialog(this, "Please enter a category name.");
             return;
         }
         if (chapters.contains(chapterName)) {
-            JOptionPane.showMessageDialog(this, "This chapter already exists.");
+            JOptionPane.showMessageDialog(this, "This category already exists.");
             return;
         }
         chapters.add(chapterName);
         chapterBox.addItem(chapterName);
         chapterBox.setSelectedItem(chapterName);
-        JOptionPane.showMessageDialog(this, "Chapter created: " + chapterName);
+        JOptionPane.showMessageDialog(this, "Category created: " + chapterName);
     }
 
     // ---------------- 백엔드 연동용 ----------------
@@ -456,5 +478,29 @@ class UploadPage extends JPanel {
         forgetOutcomes();
         refreshFileList();
         showProgress(0, "Ready for analysis");
+    }
+ // 로그아웃 시 카테고리 초기화
+    void clearCategories() {
+        chapters.clear();
+        chapterBox.removeAllItems();
+        chapterBox.addItem("Uncategorized");
+        chapterBox.setSelectedItem("Uncategorized");
+    }
+
+    // 서버에 저장된 카테고리 불러오기
+    void loadCategories(List<ApiClient.ResultSummary> rows) {
+        for (ApiClient.ResultSummary row : rows) {
+            String category = row.category();
+
+            if (category != null
+                    && !category.isBlank()
+                    && !category.equals("Uncategorized")
+                    && !category.equals("All Categories")
+                    && !chapters.contains(category)) {
+
+                chapters.add(category);
+                chapterBox.addItem(category);
+            }
+        }
     }
 }

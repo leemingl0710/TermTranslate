@@ -21,6 +21,19 @@ public interface AnalysisService {
      * @param uploaded     서버가 임시로 받아 둔 파일. 이 메서드가 옮기거나 지운다.
      */
     UploadResult analyze(int userId, String originalName, Path uploaded) throws ExtractionException, SQLException;
+    
+    default UploadResult analyze(int userId, String originalName,
+            Path uploaded, String category)
+throws ExtractionException, SQLException {
+
+if (category == null || category.isBlank()
+|| category.equals("Uncategorized")) {
+return analyze(userId, originalName, uploaded);
+}
+
+throw new UnsupportedOperationException(
+"Category upload is not supported");
+}
 
     /** 이 사용자의 결과. 없거나 다른 사용자의 결과면 비어 있음. */
     Optional<ResultDetail> getResult(int userId, int resultId) throws SQLException;

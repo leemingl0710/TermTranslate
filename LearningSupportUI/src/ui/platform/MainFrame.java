@@ -81,9 +81,22 @@ public class MainFrame extends JFrame {
         ocrPage = new OcrReviewPage(navigator);
 
         loginPage = new LoginPage(AuthApi.of(api), Background.SWING, username -> {
-            userLabel.setText("Signed in as " + username);
-            sidePanel.setVisible(true);
-            showPage(Page.HOME);
+        	userLabel.setText("Signed in as " + username);
+        	sidePanel.setVisible(true);
+        	showPage(Page.HOME);
+
+        	// 로그인 후 저장된 카테고리 불러오기
+        	Background.SWING.run(
+        	        () -> api.listResults(""),
+        	        rows -> {
+        	            if (sidePanel.isVisible()
+        	                    && userLabel.getText().equals("Signed in as " + username)) {
+        	                uploadPage.loadCategories(rows);
+        	            }
+        	        },
+        	        error -> System.err.println(
+        	                "Failed to load categories: " + error.getMessage())
+        	);
         });
         addPage(Page.LOGIN, loginPage);
         addPage(Page.HOME, new HomePage());
@@ -119,6 +132,7 @@ public class MainFrame extends JFrame {
         resultPage.showResults(List.of());
         historyPage.clear();
         uploadPage.clearFiles();
+        uploadPage.clearCategories();
         ocrPage.setText("");
         userLabel.setText("");
         logoutButton.setEnabled(true);
