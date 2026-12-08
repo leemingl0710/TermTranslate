@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * 강의자료 업로드 화면: 단원 선택·생성, 파일 목록, 분석 진행률.
+ * 강의자료 업로드 화면: 파일 목록, 분석 진행률.
  *
  * <p>Analyze 를 누르면 목록에 보이는 순서 그대로 파일을 하나씩 서버에 올린다(BatchUploader).
  * 목록의 각 줄에 "1. a.pdf — 완료" 처럼 순번과 상태를 보여 준다.
@@ -35,11 +35,16 @@ class UploadPage extends JPanel {
     /** 고른 순서 = 목록 순서 = 처리 순서. fileStatuses 와 같은 인덱스를 쓴다. */
     private final List<File> selectedFiles = new ArrayList<>();
     private final List<String> fileStatuses = new ArrayList<>();
-    private final List<String> chapters = new ArrayList<>();
     private final DefaultListModel<String> fileModel = new DefaultListModel<>();
     private final JList<String> fileList = new JList<>(fileModel);
-    private final JComboBox<String> chapterBox = new JComboBox<>();
     private final JProgressBar analysisProgressBar = new JProgressBar(0, 100);
+
+    /** 만든 카테고리 이름 (Uncategorized 제외). 로그인하면 이력에 있는 카테고리로 채운다. */
+    private final List<String> chapters = new ArrayList<>();
+    private final JComboBox<String> chapterBox = new JComboBox<>();
+
+    /** Languages.ALL 과 같은 순서. 한 ButtonGroup 에 묶여 하나만 고를 수 있다. */
+    private final List<JCheckBox> languageBoxes = new ArrayList<>();
 
     private JButton selectButton;
     private JButton removeButton;
@@ -71,7 +76,7 @@ class UploadPage extends JPanel {
     // ---------------- 화면 구성 ----------------
 
     private JPanel createHeader() {
-    	chapterBox.addItem("Uncategorized");
+        chapterBox.addItem("Uncategorized");
         chapterBox.setPreferredSize(new Dimension(250, 35));
         chapterBox.setFont(Theme.koreanFont(14));
 
@@ -84,13 +89,34 @@ class UploadPage extends JPanel {
         chapterPanel.add(chapterBox);
         chapterPanel.add(chapterButton);
 
+        // 카테고리 줄 아래에 번역 언어 줄
+        JPanel optionPanel = new JPanel(new GridLayout(0, 1, 0, 5));
+        optionPanel.setBackground(Theme.BACKGROUND);
+        optionPanel.add(chapterPanel);
+        optionPanel.add(createLanguagePanel());
+
         JPanel headerPanel = new JPanel(new BorderLayout(5, 10));
         headerPanel.setBackground(Theme.BACKGROUND);
         headerPanel.add(Theme.header("Upload Learning Materials", 26,
                 "Select your lecture materials (PDF, PPT, PPTX, or photos: PNG, JPG). They are analyzed in list order.", 14),
                 BorderLayout.NORTH);
-        headerPanel.add(chapterPanel, BorderLayout.SOUTH);
+        headerPanel.add(optionPanel, BorderLayout.SOUTH);
         return headerPanel;
+    }
+
+    /** 번역 언어 체크 목록. 하나만 고를 수 있고 기본은 English. 번역·요약·설명·문제가 모두 이 언어로 나온다. */
+    private JPanel createLanguagePanel() {
+        return Languages.checkRow("Translate to:", languageBoxes, null);
+    }
+
+    /** 지금 고른 언어 코드 (en, ja, zh, ru). */
+    String selectedLanguage() {
+        return Languages.selected(languageBoxes);
+    }
+
+    /** 테스트·외부에서 언어를 고른다. 모르는 코드는 무시한다. */
+    void selectLanguage(String code) {
+        Languages.select(languageBoxes, code);
     }
 
     private JScrollPane createFileList() {
@@ -109,21 +135,19 @@ class UploadPage extends JPanel {
     }
 
     private JPanel createBottom() {
-        // 버튼 다섯 개가 한 줄을 똑같이 나눠 쓴다 (창이 좁아도 줄이 넘어가 잘리지 않게)
+        // 버튼 네 개가 한 줄을 똑같이 나눠 쓴다 (창이 좁아도 줄이 넘어가 잘리지 않게)
         Dimension size = new Dimension(0, 42);
         selectButton = Theme.button("Select Files", 13, size);
         removeButton = Theme.button("Remove", 13, size);
-        JButton ocrButton = Theme.button("OCR Review", 13, size);
         analyzeButton = Theme.button("Analyze", 13, size);
         retryButton = Theme.button("Retry Failed", 13, size);
         retryButton.setEnabled(false);
 
-        JPanel buttonPanel = new JPanel(new GridLayout(1, 5, 10, 0));
+        JPanel buttonPanel = new JPanel(new GridLayout(1, 4, 10, 0));
         buttonPanel.setBorder(BorderFactory.createEmptyBorder(10, 0, 10, 0));
         buttonPanel.setBackground(Theme.BACKGROUND);
         buttonPanel.add(selectButton);
         buttonPanel.add(removeButton);
-        buttonPanel.add(ocrButton);
         buttonPanel.add(analyzeButton);
         buttonPanel.add(retryButton);
 
@@ -134,7 +158,6 @@ class UploadPage extends JPanel {
         analysisProgressBar.setForeground(Theme.PRIMARY);
         analysisProgressBar.setPreferredSize(new Dimension(500, 25));
 
-        ocrButton.addActionListener(e -> navigator.show(Page.OCR));
         selectButton.addActionListener(e -> selectFiles());
         removeButton.addActionListener(e -> removeSelectedFile());
         analyzeButton.addActionListener(e -> analyze());
@@ -296,6 +319,7 @@ class UploadPage extends JPanel {
         selectButton.setEnabled(!value);
         removeButton.setEnabled(!value);
         analyzeButton.setEnabled(!value);
+        languageBoxes.forEach(box -> box.setEnabled(!value));
         retryButton.setEnabled(!value && lastOutcomes != null
                 && !BatchUploader.retryTargets(lastOutcomes).isEmpty());
         setCursor(value ? Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR) : Cursor.getDefaultCursor());
@@ -314,6 +338,8 @@ class UploadPage extends JPanel {
 
         private final List<File> files;
         private final List<BatchUploader.FileOutcome> previous;
+        /** 시작할 때 고른 언어 (분석 중에는 바꿀 수 없음). 다시 시도도 지금 고른 언어로 한다. */
+        private final String language = selectedLanguage();
         private boolean serverDown;
         /** 이번에 처리한 순서 (진행률용, 작업 스레드에서만 씀) */
         private int step;
@@ -351,7 +377,7 @@ class UploadPage extends JPanel {
                     });
                 }
             };
-            BatchUploader batch = new BatchUploader(uploader, batchCategory);
+            BatchUploader batch = new BatchUploader(uploader.with(language, batchCategory));
             return previous == null ? batch.run(files, listener) : batch.retry(previous, listener);
         }
 
@@ -425,9 +451,9 @@ class UploadPage extends JPanel {
     }
 
     private void createChapter() {
-    	if (running) {
-    	    return;
-    	}
+        if (running) {
+            return;
+        }
         String chapterName = JOptionPane.showInputDialog(this, "Enter a category name:",
                 "Create Category", JOptionPane.PLAIN_MESSAGE);
         if (chapterName == null) {
@@ -479,7 +505,8 @@ class UploadPage extends JPanel {
         refreshFileList();
         showProgress(0, "Ready for analysis");
     }
- // 로그아웃 시 카테고리 초기화
+
+    // 로그아웃 시 카테고리 초기화
     void clearCategories() {
         chapters.clear();
         chapterBox.removeAllItems();

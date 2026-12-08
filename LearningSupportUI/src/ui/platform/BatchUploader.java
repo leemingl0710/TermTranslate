@@ -50,16 +50,9 @@ final class BatchUploader {
     }
 
     private final Uploader uploader;
-    private final String category;
 
     BatchUploader(Uploader uploader) {
-        this(uploader, "Uncategorized");
-    }
-
-    BatchUploader(Uploader uploader, String category) {
         this.uploader = uploader;
-        this.category = category == null || category.isBlank()
-                ? "Uncategorized" : category.strip();
     }
 
     List<FileOutcome> run(List<File> files) {
@@ -134,7 +127,7 @@ final class BatchUploader {
 
     private FileOutcome process(int position, File file) {
         try {
-        	ApiClient.UploadResult uploaded = uploader.upload(file.toPath(), category);
+            ApiClient.UploadResult uploaded = uploader.upload(file.toPath());
             ApiClient.AnalysisResult result = uploader.getResult(uploaded.resultId());
             return new FileOutcome(position, file, Status.SUCCESS, result, null, null);
         } catch (ApiClient.ApiException e) {

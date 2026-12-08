@@ -40,7 +40,7 @@ class HistoryPage extends JPanel {
     /** 삭제 확인. 테스트에서는 바꿔 끼운다. */
     private Predicate<String> confirmDelete = fileName -> JOptionPane.showConfirmDialog(this,
             "Do you want to delete this history record?\n" + fileName
-                    + "\n(The analysis result and the uploaded file are deleted.)",
+                    + "\n(The analysis result, uploaded file, and memo are deleted.)",
             "Delete History", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION;
 
     /**
@@ -95,6 +95,7 @@ class HistoryPage extends JPanel {
         
         categoryBox.addItem("All Categories");
         categoryBox.setPreferredSize(new Dimension(160, 30));
+        categoryBox.setFont(Theme.koreanFont(13));   // 한국어 카테고리 이름
 
         categoryBox.addActionListener(e -> {
             if (!updatingCategories) {
@@ -124,12 +125,12 @@ class HistoryPage extends JPanel {
 
     /** 로그아웃할 때: 앞사람의 목록과 검색어를 지운다. */
     void clear() {
-    	allRows.clear();
+        allRows.clear();
 
-    	updatingCategories = true;
-    	categoryBox.removeAllItems();
-    	categoryBox.addItem("All Categories");
-    	updatingCategories = false;
+        updatingCategories = true;
+        categoryBox.removeAllItems();
+        categoryBox.addItem("All Categories");
+        updatingCategories = false;
         searchField.setText("");
         shown.clear();
         historyPanel.removeAll();
@@ -227,9 +228,8 @@ class HistoryPage extends JPanel {
         fileName.setFont(Theme.koreanFont(15).deriveFont(Font.BOLD));
         fileName.setForeground(Theme.TITLE);
 
-        JLabel status = new JLabel(
-                "Category: " + categoryOf(row) + " | " + describe(row));
-        status.setFont(Theme.font(Font.PLAIN, 12));
+        JLabel status = new JLabel("Category: " + categoryOf(row) + " | " + describe(row));
+        status.setFont(Theme.koreanFont(12));   // 한국어 카테고리, 日本語·中文·Русский 도 보이게
         status.setForeground(row.translated() ? Theme.SUCCESS : Theme.MUTED);
 
         JPanel infoPanel = new JPanel(new GridLayout(2, 1, 5, 5));
@@ -254,11 +254,18 @@ class HistoryPage extends JPanel {
         return item;
     }
 
-    /** "Analyzed 2026-11-25 11:57 · 803 paragraphs · Translated · 3 terms" */
+    /** "Analyzed 2026-11-25 11:57 · 803 paragraphs · Translated to 日本語 · 3 terms" */
     static String describe(ResultSummary row) {
         StringBuilder sb = new StringBuilder("Analyzed ").append(localTime(row.analyzedAt()))
-                .append(" · ").append(row.itemCount()).append(" paragraphs · ")
-                .append(row.translated() ? "Translated" : "Not translated");
+                .append(" · ").append(row.itemCount()).append(" paragraphs · ");
+        String language = Languages.label(row.language());
+        if (!row.translated()) {
+            sb.append("Not translated");
+        } else if (language == null) {
+            sb.append("Translated");   // 예전 서버라 언어를 모름
+        } else {
+            sb.append("Translated to ").append(language);
+        }
         if (row.termCount() > 0) {
             sb.append(" · ").append(row.termCount()).append(row.termCount() == 1 ? " term" : " terms");
         }

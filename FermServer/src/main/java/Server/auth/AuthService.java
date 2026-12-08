@@ -15,4 +15,10 @@ public interface AuthService {
     Optional<User> userFor(String token);
 
     void logout(String token);
+
+    /**
+     * 사용자의 지금 권한을 DB 에서 읽는다 (토큰에 기억한 값이 아니라 매번 새로).
+     * 운영자가 권한을 바꾸면 다시 로그인하지 않아도 다음 요청부터 적용된다. 없는 사용자면 USER.
+     */
+    Role roleOf(User user) throws SQLException;
 }

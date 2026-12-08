@@ -73,7 +73,14 @@ public final class DefaultAuthService implements AuthService {
 
     private Session open(UserDao.Account account) {
         User user = new User(account.userId(), account.username());
-        return new Session(tokens.issue(user), user);
+        return new Session(tokens.issue(user), user, Role.of(account.role()));
+    }
+
+    @Override
+    public Role roleOf(User user) throws SQLException {
+        try (Connection conn = db.open()) {
+            return UserDao.findRole(conn, user.userId()).map(Role::of).orElse(Role.USER);
+        }
     }
 
     @Override

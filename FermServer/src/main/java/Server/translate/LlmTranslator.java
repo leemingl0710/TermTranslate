@@ -57,6 +57,8 @@ import java.util.stream.Collectors;
  *   <li>TRANSLATE_DEMO=true — LLM 없이 [DEMO] 가짜 문장으로 흐름만 확인 (공용 DB 에 저장되니 주의)</li>
  *   <li>LLM_RATE_LIMIT_PER_MIN — API 키의 분당 요청 한도 (예: 30). 요청 사이를 띄워 한도를 넘지 않게 한다</li>
  *   <li>그 밖에 LLM_JSON_MODE, LLM_EXTRA_BODY, LLM_TEMPERATURE, LLM_MAX_TOKENS, LLM_TIMEOUT_SEC</li>
+ *   <li>LLM_PRICE_INPUT_PER_M, LLM_PRICE_CACHED_INPUT_PER_M, LLM_PRICE_OUTPUT_PER_M — 사용량 기록(api_logs)의
+ *       예상 비용 단가 (USD, 100만 토큰당, {@link Server.usage.ApiPrices})</li>
  * </ul>
  */
 public final class LlmTranslator implements Translator {
@@ -67,9 +69,9 @@ public final class LlmTranslator implements Translator {
         List<AnalysisResultDao.Term> load() throws Exception;
     }
 
-    private final LlmClient client;
-    private final String model;
-    private final TranslationPipeline.Options options;
+    final LlmClient client;
+    final String model;
+    final TranslationPipeline.Options options;
     private final TermSource dbTerms;
     private final Path dictFile;
 
@@ -108,7 +110,11 @@ public final class LlmTranslator implements Translator {
                 Double.parseDouble(Config.get("LLM_TEMPERATURE", "0.2")),
                 Integer.parseInt(Config.get("LLM_MAX_TOKENS", "8192")),
                 Config.get("TRANSLATE_LANGUAGE", "English"),
-                Math.max(0, Integer.parseInt(Config.get("TRANSLATE_QUIZ_COUNT", "3"))));
+                Math.max(0, Integer.parseInt(Config.get("TRANSLATE_QUIZ_COUNT", "3"))),
+                Integer.parseInt(Config.get("LLM_MAX_CONSECUTIVE_FAILURES",
+                        String.valueOf(TranslationPipeline.Options.DEFAULT_MAX_CONSECUTIVE_FAILURES))),
+                Integer.parseInt(Config.get("LLM_TOTAL_TIMEOUT_MIN",
+                        String.valueOf(TranslationPipeline.Options.DEFAULT_TOTAL_TIMEOUT_MIN))));
         String dict = Config.get("TERM_DICT_PATH");
         return new LlmTranslator(client, model, options, dbTerms, dict == null ? null : Path.of(dict));
     }
@@ -117,16 +123,77 @@ public final class LlmTranslator implements Translator {
     public String describe() {
         return (client.isDemo() ? "데모 모드 ([DEMO] 가짜 문장)" : client.endpoint())
                 + " | 모델 " + model + " | 묶음 " + options.bundleSize() + "페이지 | 설명 언어 " + options.explainLanguage()
+                + " | 중단 기준 연속 " + options.maxConsecutiveFailures() + "번 실패 · " + options.totalTimeoutMin() + "분"
                 + (dictFile == null ? "" : " | 추가 사전 " + dictFile);
+    }
+
+    /** 화면에서 고를 수 있는 번역 언어: 요청 값 → 지시문에 쓰는 언어 이름 */
+    public static final Map<String, String> LANGUAGES = Map.of(
+            "en", "English",
+            "ja", "Japanese",
+            "zh", "Chinese (Simplified)",
+            "ru", "Russian");
+
+    /** 요청의 언어 값(en, ja, zh, ru)이 맞는지. null·빈 값은 기본 언어라서 맞는 것으로 본다. */
+    public static boolean isSupportedLanguage(String code) {
+        return code == null || code.isBlank() || LANGUAGES.containsKey(code.strip().toLowerCase(Locale.ROOT));
     }
 
     @Override
     public Translation translate(String fileName, List<Item> items) {
+        return translate(fileName, items, null, null);
+    }
+
+    /** usage: LLM HTTP 요청마다 사용량 기록 (api_logs). 데모 모드는 요청을 보내지 않으므로 기록도 없다. */
+    @Override
+    public Translation translate(String fileName, List<Item> items, TranslationPipeline.CallListeners usage) {
+        return translate(fileName, items, null, usage);
+    }
+
+    /**
+     * 번역문·요약·설명·퀴즈를 모두 language 로 만든다 (en, ja, zh, ru).
+     * null·빈 값이면 .env 의 TRANSLATE_LANGUAGE (기본 English). usage 는 위와 같다.
+     */
+    @Override
+    public Translation translate(String fileName, List<Item> items, String language,
+                                 TranslationPipeline.CallListeners usage) {
+        TranslationPipeline.Options options = this.options;
+        String code;
+        if (language != null && !language.isBlank()) {
+            code = language.strip().toLowerCase(Locale.ROOT);
+            String name = LANGUAGES.get(code);
+            if (name == null) {
+                throw new IllegalArgumentException("지원하지 않는 번역 언어입니다: " + language);
+            }
+            options = new TranslationPipeline.Options(options.bundleSize(), options.temperature(), options.maxTokens(),
+                    name, options.quizCount(), options.maxConsecutiveFailures(), options.totalTimeoutMin());
+        } else {
+            code = codeOf(options.explainLanguage());
+        }
+        return run(fileName, items, options, code, usage);
+    }
+
+    /** 언어 이름(English, Japanese ...) → 코드. 모르는 이름이면 영어로 본다. */
+    static String codeOf(String languageName) {
+        if (languageName == null || languageName.isBlank()) {
+            return "en";
+        }
+        for (Map.Entry<String, String> e : LANGUAGES.entrySet()) {
+            if (e.getValue().equalsIgnoreCase(languageName.strip())) {
+                return e.getKey();
+            }
+        }
+        return "en";
+    }
+
+    private Translation run(String fileName, List<Item> items, TranslationPipeline.Options options, String code,
+                            TranslationPipeline.CallListeners usage) {
         List<Page> pages = toPages(items);
         if (pages.isEmpty()) {
             return Translation.empty();
         }
         String tag = "[번역 " + fileName + "] ";
+        System.out.println(tag + "번역 언어: " + options.explainLanguage());
         TermDictionary dictionary = dictionary(tag);
         String allText = pages.stream().map(Page::text).collect(Collectors.joining("\n"));
         List<TermMatch> found = dictionary.match(allText);
@@ -139,7 +206,7 @@ public final class LlmTranslator implements Translator {
                 }
             }
             TranslationPipeline pipeline = new TranslationPipeline(client, dictionary, options,
-                    line -> System.out.println(tag + line));
+                    line -> System.out.println(tag + line), usage);
             PipelineResult result = pipeline.run(model, pages);
             EvalResult eval = Evaluator.evaluate(result, pages, dictionary);
             List<String> known = dictionary.terms().stream().map(Models.Term::ko).toList();
@@ -147,7 +214,8 @@ public final class LlmTranslator implements Translator {
             System.out.printf(Locale.ROOT, "%s완료: 페이지 %d개, 용어 일치율 %.1f%% (%d/%d), JSON 실패 %d, 누락 페이지 %d, 새 전공용어 %d개%n",
                     tag, pages.size(), eval.termMatchRate() * 100, eval.termHits(), eval.termTotal(),
                     result.stats().jsonFailed, eval.missingPages(), newTerms.size());
-            return toTranslation(result, found, newTerms);
+            Translation translation = toTranslation(result, found, newTerms);
+            return "en".equals(code) ? translation : localize(translation, result, code);
         } catch (IOException e) {
             System.out.println(tag + "LLM 서버를 쓸 수 없어 번역을 건너뜁니다 (용어 목록만 저장): " + e.getMessage());
             return new Translation(null, null, null, null, toTerms(found, null));
@@ -178,7 +246,7 @@ public final class LlmTranslator implements Translator {
     }
 
     /** DB 사전 + 파일 사전. 같은 한국어 용어는 DB(팀 공용) 쪽을 쓴다. 읽지 못한 쪽은 빼고 진행한다. */
-    private TermDictionary dictionary(String tag) {
+    TermDictionary dictionary(String tag) {
         Map<String, Models.Term> byKorean = new LinkedHashMap<>();
         if (dbTerms != null) {
             try {
@@ -277,6 +345,42 @@ public final class LlmTranslator implements Translator {
         terms.addAll(newTerms == null ? List.of() : newTerms);
         return new Translation(anyTranslated ? translated.toString() : null, orNull(explanation), orNull(summary),
                 orNull(exam), terms);
+    }
+
+    /**
+     * 영어가 아닌 번역: 용어의 그 언어 이름·설명은 localTerms 로 (이 PC 파일에 저장),
+     * 팀 DB 로 가는 용어에는 설명을 비운다 (영어 사전에 일본어 설명 등이 섞이지 않게).
+     */
+    static Translation localize(Translation t, PipelineResult result, String code) {
+        Map<String, TermEntry> llm = new HashMap<>();
+        for (BundleOutput b : result.bundles()) {
+            if (b.result() != null) {
+                for (TermEntry e : nl(b.result().newTerms())) {
+                    if (e != null && !blank(e.ko())) {
+                        llm.putIfAbsent(e.ko().strip(), e);
+                    }
+                }
+            }
+        }
+        if (result.unit() != null) {
+            for (TermEntry e : nl(result.unit().terms())) {
+                if (e != null && !blank(e.ko())) {
+                    llm.put(e.ko().strip(), e);   // 단원 요청의 설명이 문맥을 더 넓게 본다
+                }
+            }
+        }
+        List<TermLanguageStore.Entry> local = new ArrayList<>();
+        List<AnalysisResultDao.Term> shared = new ArrayList<>();
+        for (AnalysisResultDao.Term term : t.terms()) {
+            shared.add(new AnalysisResultDao.Term(term.korean(), term.english(), null));
+            TermEntry e = llm.get(term.korean().strip());
+            String name = e == null || blank(e.term()) ? null : e.term().strip();
+            String explanation = e == null || blank(e.easyExplanation()) ? null : e.easyExplanation().strip();
+            if (name != null || explanation != null) {
+                local.add(new TermLanguageStore.Entry(term.korean().strip(), name, term.english(), explanation));
+            }
+        }
+        return new Translation(t.translatedText(), t.explanation(), t.summary(), t.examQuestions(), shared, code, local);
     }
 
     /** 퀴즈 문제 → 체크리스트 → 정답 순서 (문제를 풀기 전에 정답이 보이지 않게) */

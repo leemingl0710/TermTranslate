@@ -56,11 +56,21 @@ public final class ApiClient {
         }
     }
 
-    /** 로그인·회원가입 응답. */
+    /** 로그인·회원가입 응답. role 은 "USER" 또는 "ADMIN" (예전 서버라 없으면 null → 일반 사용자). */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record LoginResult(
             @JsonProperty("token") String token,
-            @JsonProperty("username") String username) {
+            @JsonProperty("username") String username,
+            @JsonProperty("role") String role) {
+
+        public LoginResult(String token, String username) {
+            this(token, username, null);
+        }
+
+        /** 용어 사전을 추가·수정·삭제·승인할 수 있는 관리자인지. */
+        public boolean isAdmin() {
+            return "ADMIN".equalsIgnoreCase(role);
+        }
     }
 
     /** POST /documents 응답. */
@@ -107,6 +117,24 @@ public final class ApiClient {
             @JsonProperty("terms") List<Term> terms) {
     }
 
+    /** 실시간 강의의 문장 하나. english 는 번역 전이면 null, failed 면 번역하지 못함. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record LiveLine(
+            @JsonProperty("index") int index,
+            @JsonProperty("time") String time,
+            @JsonProperty("korean") String korean,
+            @JsonProperty("english") String english,
+            @JsonProperty("listening") boolean listening,
+            @JsonProperty("failed") boolean failed) {
+    }
+
+    /** 바뀐 문장들. version 은 다음 요청의 since 로 쓴다. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record LiveUpdate(
+            @JsonProperty("version") long version,
+            @JsonProperty("lines") List<LiveLine> lines) {
+    }
+
     /** GET /results 한 줄 (이력 화면). analyzedAt 은 DB 시각 그대로 (Neon 은 UTC). */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record ResultSummary(
@@ -117,14 +145,28 @@ public final class ApiClient {
             @JsonProperty("item_count") int itemCount,
             @JsonProperty("translated") boolean translated,
             @JsonProperty("term_count") int termCount,
+            @JsonProperty("language") String language,
             @JsonProperty("category") String category) {
 
-        public ResultSummary(int resultId, int documentId,
-                             String fileName, String analyzedAt,
-                             int itemCount, boolean translated,
-                             int termCount) {
-            this(resultId, documentId, fileName, analyzedAt,
-                 itemCount, translated, termCount, "Uncategorized");
+        /** 카테고리를 정하지 않은 문서 (documents.category 기본값). */
+        public static final String UNCATEGORIZED = "Uncategorized";
+
+        /** category: 예전 서버거나 비어 있으면 "Uncategorized" */
+        public ResultSummary {
+            if (category == null || category.isBlank()) {
+                category = UNCATEGORIZED;
+            }
+        }
+
+        /** language: 번역 언어 코드 (en, ja, zh, ru). 예전 서버거나 번역이 없으면 null */
+        public ResultSummary(int resultId, int documentId, String fileName, String analyzedAt,
+                             int itemCount, boolean translated, int termCount, String language) {
+            this(resultId, documentId, fileName, analyzedAt, itemCount, translated, termCount, language, null);
+        }
+
+        public ResultSummary(int resultId, int documentId, String fileName, String analyzedAt,
+                             int itemCount, boolean translated, int termCount) {
+            this(resultId, documentId, fileName, analyzedAt, itemCount, translated, termCount, null, null);
         }
     }
 
@@ -139,10 +181,15 @@ public final class ApiClient {
             @JsonProperty("korean") String korean,
             @JsonProperty("english") String english,
             @JsonProperty("explanation") String explanation,
-            @JsonProperty("verified") Boolean verified) {
+            @JsonProperty("verified") Boolean verified,
+            @JsonProperty("term") String term) {
 
         public TermEntry(int termId, String korean, String english, String explanation) {
             this(termId, korean, english, explanation, true);
+        }
+
+        public TermEntry(int termId, String korean, String english, String explanation, Boolean verified) {
+            this(termId, korean, english, explanation, verified, null);
         }
 
         /** 자동으로 들어와 아직 사람이 확인하지 않은 용어인가 */
@@ -165,6 +212,8 @@ public final class ApiClient {
     /** 로그인 토큰. 로그인 전·로그아웃 뒤에는 null. 여러 스레드에서 읽는다. */
     private volatile String token;
     private volatile String username;
+    /** 로그인할 때 받은 권한이 관리자인지. 화면을 맞추는 데만 쓰고, 실제 허락은 서버가 매번 확인한다. */
+    private volatile boolean admin;
     private volatile Runnable onLoginRequired = () -> { };
 
     public ApiClient(String baseUrl) {
@@ -205,9 +254,12 @@ public final class ApiClient {
 
     /** 로그아웃한다. 서버에 알리지 못해도 이 앱의 토큰은 지운다. */
     public void logout() {
-        String old = token;
-        token = null;
-        username = null;
+String old;
+synchronized (this) {
+    old = token;
+    clearSession();
+    admin = false;
+}
         if (old == null) {
             return;
         }
@@ -233,15 +285,35 @@ public final class ApiClient {
         return username;
     }
 
+    /** 로그인할 때 서버가 관리자(ADMIN)라고 알려 줬는지. 로그인 전이면 false. */
+    public boolean isAdmin() {
+        return admin;
+    }
+
     /** 서버가 "다시 로그인하세요"(401 LOGIN_REQUIRED) 라고 할 때 할 일. 요청한 작업 스레드에서 불린다. */
     public void setOnLoginRequired(Runnable action) {
         onLoginRequired = action == null ? () -> { } : action;
     }
 
-    private LoginResult remember(LoginResult r) {
+    private synchronized LoginResult remember(LoginResult r) {
         token = r.token();
         username = r.username();
+        admin = r.isAdmin();
         return r;
+    }
+
+    private void clearSession() {
+        token = null;
+        username = null;
+        admin = false;
+    }
+
+
+    private synchronized void expireSession(String requestToken) {
+        if (token == requestToken) {
+            clearSession();
+            onLoginRequired.run();
+        }
     }
 
     private HttpRequest authRequest(String path, String user, String password) throws ApiException {
@@ -261,23 +333,34 @@ public final class ApiClient {
 
     // ---------------- 업로드·결과 ----------------
 
-    /** 파일을 올리고 분석이 끝날 때까지 기다린다. */
+    /** 파일을 올리고 분석이 끝날 때까지 기다린다 (번역 언어는 서버 기본값). */
     public UploadResult upload(Path file) throws ApiException {
-        return upload(file, "Uncategorized");
+        return upload(file, null, null);
     }
 
-    public UploadResult upload(Path file, String category) throws ApiException {
+    /**
+     * 파일을 올리고 분석이 끝날 때까지 기다린다.
+     * @param language 번역·요약 언어: en, ja, zh, ru (null 이면 서버 기본값, 보통 영어)
+     */
+    public UploadResult upload(Path file, String language) throws ApiException {
+        return upload(file, language, null);
+    }
 
-        String encodedCategory = URLEncoder.encode(
-                category == null || category.isBlank()
-                        ? "Uncategorized" : category.strip(),
-                StandardCharsets.UTF_8).replace("+", "%20");
+    /**
+     * 파일을 올리고 분석이 끝날 때까지 기다린다.
+     * @param language 번역·요약 언어: en, ja, zh, ru (null 이면 서버 기본값, 보통 영어)
+     * @param category 문서 카테고리 (null·빈 문자열이면 서버가 "Uncategorized" 로 저장)
+     */
+    public UploadResult upload(Path file, String language, String category) throws ApiException {
         String name = URLEncoder.encode(file.getFileName().toString(), StandardCharsets.UTF_8)
                 .replace("+", "%20");
+        String lang = language == null || language.isBlank() ? ""
+                : "&lang=" + URLEncoder.encode(language.strip(), StandardCharsets.UTF_8);
+        String cat = category == null || category.isBlank() ? ""
+                : "&category=" + URLEncoder.encode(category.strip(), StandardCharsets.UTF_8).replace("+", "%20");
         HttpRequest req;
         try {
-            req = HttpRequest.newBuilder(URI.create(baseUrl + "/documents?filename=" + name
-                    + "&category=" + encodedCategory))
+            req = HttpRequest.newBuilder(URI.create(baseUrl + "/documents?filename=" + name + lang + cat))
                     // 스캔 PDF 의 글자 인식 + AI 번역·요약(묶음마다 LLM 호출)까지 기다린다
                     .timeout(Duration.ofMinutes(30))
                     .header("Content-Type", "application/octet-stream")
@@ -294,6 +377,35 @@ public final class ApiClient {
         HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/results/" + resultId))
                 .timeout(Duration.ofSeconds(30)).GET().build();
         return send(req, AnalysisResult.class);
+    }
+
+    // ---------------- 실시간 강의 ----------------
+
+    /** 실시간 강의를 시작하고 강의 번호를 받는다. 음성 인식 준비까지 기다린다. */
+    public String startLive(String title) throws ApiException {
+        return send(livePost("?title=" + encode(title), new byte[0], Duration.ofSeconds(90)), JsonNode.class)
+                .path("id").asText();
+    }
+
+    /** 소리(16kHz · 16bit · 모노 PCM)를 보내고 since 뒤에 바뀐 문장을 받는다. */
+    public LiveUpdate sendLiveAudio(String id, byte[] pcm, long since) throws ApiException {
+        return send(livePost("/" + id + "/audio?since=" + since, pcm, Duration.ofSeconds(15)), LiveUpdate.class);
+    }
+
+    /** 강의를 끝내고 요약·저장까지 기다린다. */
+    public UploadResult stopLive(String id, String title) throws ApiException {
+        return send(livePost("/" + id + "/stop?title=" + encode(title), new byte[0], Duration.ofMinutes(15)),
+                UploadResult.class);
+    }
+
+    private HttpRequest livePost(String path, byte[] body, Duration timeout) {
+        return HttpRequest.newBuilder(URI.create(baseUrl + "/live" + path)).timeout(timeout)
+                .header("Content-Type", "application/octet-stream")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
+    }
+
+    private static String encode(String s) {
+        return URLEncoder.encode(s, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     // ---------------- 이력 ----------------
@@ -330,6 +442,18 @@ public final class ApiClient {
         return send(req, new TypeReference<List<TermEntry>>() { });
     }
 
+    /**
+     * 일본어·중국어·러시아어 용어 (서버 PC 에 저장된 것, 읽기만). language: ja, zh, ru.
+     * term 에 그 언어의 용어 이름, explanation 에 그 언어의 설명이 들어 있다.
+     */
+    public List<TermEntry> searchTerms(String query, String language) throws ApiException {
+        String q = query(query);
+        q += (q.isEmpty() ? "?" : "&") + "lang=" + URLEncoder.encode(language, StandardCharsets.UTF_8);
+        HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/terms" + q))
+                .timeout(Duration.ofSeconds(30)).GET().build();
+        return send(req, new TypeReference<List<TermEntry>>() { });
+    }
+
     /** 자동으로 들어간 용어를 그대로 승인한다. 없는 용어면 ApiException(404). */
     public TermEntry approveTerm(int termId) throws ApiException {
         HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/terms/" + termId + "/approve"))
@@ -352,6 +476,38 @@ public final class ApiClient {
         HttpRequest req = HttpRequest.newBuilder(URI.create(baseUrl + "/terms/" + termId))
                 .timeout(Duration.ofSeconds(30)).DELETE().build();
         send(req, JsonNode.class);
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Memo(@JsonProperty("content") String content) {
+    }
+
+    private record MemoResponse(@JsonProperty("memo") Memo memo) {
+    }
+
+    public Memo getMemo(int resultId) throws ApiException {
+        return send(memoRequest(resultId).GET().build(), MemoResponse.class).memo();
+    }
+
+    public Memo saveMemo(int resultId, String content) throws ApiException {
+        String json;
+        try {
+            json = JSON.writeValueAsString(Map.of("content", content));
+        } catch (IOException e) {
+            throw new ApiException(0, "BAD_REQUEST", "메모 요청을 만들 수 없습니다.");
+        }
+        HttpRequest req = memoRequest(resultId).header("Content-Type", "application/json; charset=utf-8")
+                .PUT(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8)).build();
+        return send(req, MemoResponse.class).memo();
+    }
+
+    public void deleteMemo(int resultId) throws ApiException {
+        send(memoRequest(resultId).DELETE().build(), JsonNode.class);
+    }
+
+    private HttpRequest.Builder memoRequest(int resultId) {
+        return HttpRequest.newBuilder(URI.create(baseUrl + "/results/" + resultId + "/memo"))
+                .timeout(Duration.ofSeconds(30));
     }
 
     private HttpRequest jsonRequest(String method, String path, String korean, String english, String explanation)
@@ -419,9 +575,7 @@ public final class ApiClient {
                     err.path("message").asText("서버 오류 (" + res.statusCode() + ")"));
             if (res.statusCode() == 401 && LOGIN_REQUIRED.equals(e.getError()) && current != null) {
                 // 토큰이 만료됐거나 서버가 다시 켜짐 → 로그인 화면으로
-                token = null;
-                username = null;
-                onLoginRequired.run();
+expireSession(current);
             }
             throw e;
         } catch (IOException e) {

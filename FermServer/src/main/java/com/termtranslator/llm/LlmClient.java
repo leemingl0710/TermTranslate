@@ -39,6 +39,33 @@ public final class LlmClient {
 
     public record ChatResult(String content, long latencyMs, int promptTokens, int completionTokens) {}
 
+    /**
+     * 응답의 usage 에서 읽은 토큰 수. 서버가 주지 않은 값은 null.
+     * prompt_tokens / prompt_tokens_details.cached_tokens / completion_tokens (OpenAI 호환 형식)
+     */
+    public record Usage(Long promptTokens, Long cachedPromptTokens, Long completionTokens) {
+        public static final Usage UNKNOWN = new Usage(null, null, null);
+    }
+
+    /**
+     * HTTP 요청 한 번마다 불리는 관찰자 (사용량 기록용). 데모 모드는 요청을 보내지 않으므로 불리지 않는다.
+     * 관찰자에서 난 예외는 LlmClient 가 삼켜서 LLM 요청에는 영향을 주지 않는다.
+     */
+    public interface CallListener {
+        /** 요청을 보내기 직전. 돌려준 Call 의 finished 가 요청이 끝난 뒤 한 번 불린다. */
+        Call started(String requestedModel);
+
+        interface Call {
+            /**
+             * @param status        SUCCESS, TIMEOUT, CONNECT_ERROR, HTTP_429, HTTP_500 같은 HTTP_코드,
+             *                      INVALID_RESPONSE(JSON 아님·choices 없음), INTERRUPTED, ERROR
+             * @param responseModel 응답의 model (없으면 null)
+             * @param usage         토큰 수 (모르면 Usage.UNKNOWN)
+             */
+            void finished(String status, String responseModel, Usage usage);
+        }
+    }
+
     private static final int MAX_ATTEMPTS = 3;
 
     private final HttpClient http;
@@ -74,6 +101,11 @@ public final class LlmClient {
     /** 실제 API 없이 동작하는 데모 클라이언트. 결과는 모두 [DEMO] 표시가 붙은 가짜 문장이다. */
     public static LlmClient demo() {
         return new LlmClient("", "", false, null, Duration.ZERO, true, 0);
+    }
+
+    /** 주소만으로 만든다 (.env 없이, 테스트용). JSON 모드 끔, 타임아웃 30초, 요청 한도 없음 */
+    public static LlmClient of(String baseUrl) {
+        return new LlmClient(baseUrl, "", false, null, Duration.ofSeconds(30), false, 0);
     }
 
     public static LlmClient fromEnv() {
@@ -131,6 +163,22 @@ public final class LlmClient {
 
     public ChatResult chat(String model, List<Message> messages, double temperature, int maxTokens)
             throws IOException, InterruptedException {
+        return chat(model, messages, temperature, maxTokens, Long.MAX_VALUE);
+    }
+
+    /**
+     * deadlineMillis (System.currentTimeMillis 기준) 까지만 기다린다.
+     * 각 시도의 대기 시간을 남은 시간으로 줄이고, 시간이 다 됐으면 새로 시도하지 않는다.
+     */
+    public ChatResult chat(String model, List<Message> messages, double temperature, int maxTokens, long deadlineMillis)
+            throws IOException, InterruptedException {
+        return chat(model, messages, temperature, maxTokens, deadlineMillis, null);
+    }
+
+    /** listener: HTTP 요청 한 번마다 시작·끝을 알려 줄 곳 (null 이면 알리지 않음) */
+    public ChatResult chat(String model, List<Message> messages, double temperature, int maxTokens, long deadlineMillis,
+                           CallListener listener)
+            throws IOException, InterruptedException {
         if (demo) {
             long start = System.nanoTime();
             String content = DemoResponder.respond(messages);
@@ -154,21 +202,31 @@ public final class LlmClient {
         if (extraBody != null) body.putAll(extraBody);
 
         HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(endpoint()))
-                .timeout(timeout)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(Json.write(body), StandardCharsets.UTF_8));
         if (!apiKey.isBlank()) rb.header("Authorization", "Bearer " + apiKey);
-        HttpRequest request = rb.build();
 
         IOException lastError = null;
         for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
             waitForSlot();
+            long remainingMs = deadlineMillis == Long.MAX_VALUE ? Long.MAX_VALUE
+                    : deadlineMillis - System.currentTimeMillis();
+            if (remainingMs <= 0) {
+                throw lastError != null ? lastError : new IOException("번역 시간 상한을 넘어 LLM 요청을 보내지 않았습니다.");
+            }
+            Duration attemptTimeout = remainingMs < timeout.toMillis() ? Duration.ofMillis(remainingMs) : timeout;
+            HttpRequest request = rb.copy().timeout(attemptTimeout).build();
             long backoffMs = 2000L * attempt;
             long start = System.nanoTime();
+            CallListener.Call call = started(listener, model);
+            String status = "ERROR";
+            String responseModel = null;
+            Usage usage = Usage.UNKNOWN;
             try {
                 HttpResponse<String> res = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
                 long latencyMs = (System.nanoTime() - start) / 1_000_000;
                 int code = res.statusCode();
+                status = "HTTP_" + code;
                 if (code == 429) {
                     backoffMs = retryAfterMs(res, attempt);
                     lastError = new IOException("LLM 요청 한도 초과 (HTTP 429). .env 의 LLM_RATE_LIMIT_PER_MIN 을 키 한도에 맞추세요: "
@@ -182,10 +240,29 @@ public final class LlmClient {
                     throw new IOException("LLM 요청 실패 " + code + ": " + abbreviate(res.body())
                             + (code == 400 && jsonMode ? "\n  (서버가 response_format 을 지원하지 않으면 LLM_JSON_MODE=false 로 설정해 보세요)" : ""));
                 } else {
-                    return parse(res.body(), latencyMs);
+                    Map<String, Object> root = parseRoot(res.body());
+                    if (root == null) {
+                        status = "INVALID_RESPONSE";
+                        throw new IOException("API 응답이 JSON 이 아님: " + abbreviate(res.body()));
+                    }
+                    usage = usageOf(root);
+                    responseModel = root.get("model") instanceof String m && !m.isBlank() ? m : null;
+                    status = "INVALID_RESPONSE";
+                    ChatResult result = parse(root, res.body(), latencyMs);
+                    status = "SUCCESS";
+                    return result;
                 }
-            } catch (java.net.http.HttpTimeoutException | java.net.ConnectException e) {
+            } catch (java.net.http.HttpTimeoutException e) {
+                status = "TIMEOUT";
                 lastError = new IOException("서버에 연결할 수 없음 (" + endpoint() + "): " + e, e);
+            } catch (java.net.ConnectException e) {
+                status = "CONNECT_ERROR";
+                lastError = new IOException("서버에 연결할 수 없음 (" + endpoint() + "): " + e, e);
+            } catch (InterruptedException e) {
+                status = "INTERRUPTED";
+                throw e;
+            } finally {
+                finished(call, status, responseModel, usage);
             }
             if (attempt < MAX_ATTEMPTS) Thread.sleep(backoffMs);
         }
@@ -221,14 +298,17 @@ public final class LlmClient {
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private static ChatResult parse(String raw, long latencyMs) throws IOException {
-        Map<String, Object> root;
+    /** 응답 본문을 JSON 객체로. JSON 이 아니면 null */
+    private static Map<String, Object> parseRoot(String raw) {
         try {
-            root = Json.parseObject(raw);
+            return Json.parseObject(raw);
         } catch (IllegalArgumentException e) {
-            throw new IOException("API 응답이 JSON 이 아님: " + abbreviate(raw));
+            return null;
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ChatResult parse(Map<String, Object> root, String raw, long latencyMs) throws IOException {
         List<Map<String, Object>> choices = Json.objList(root, "choices");
         if (choices.isEmpty()) throw new IOException("API 응답에 choices 가 없음: " + abbreviate(raw));
         Object msg = choices.get(0).get("message");
@@ -237,6 +317,41 @@ public final class LlmClient {
         Map<String, Object> usage = usageObj instanceof Map ? (Map<String, Object>) usageObj : Map.of();
         return new ChatResult(content, latencyMs,
                 Json.integer(usage, "prompt_tokens", 0), Json.integer(usage, "completion_tokens", 0));
+    }
+
+    /** 응답(JSON 객체)의 usage → 토큰 수. 없는 값은 null */
+    @SuppressWarnings("unchecked")
+    public static Usage usageOf(Map<String, Object> root) {
+        Object usageObj = root == null ? null : root.get("usage");
+        if (!(usageObj instanceof Map)) return Usage.UNKNOWN;
+        Map<String, Object> usage = (Map<String, Object>) usageObj;
+        Object details = usage.get("prompt_tokens_details");
+        Long cached = details instanceof Map ? count(((Map<String, Object>) details).get("cached_tokens")) : null;
+        return new Usage(count(usage.get("prompt_tokens")), cached, count(usage.get("completion_tokens")));
+    }
+
+    private static Long count(Object v) {
+        if (v instanceof Number n && n.doubleValue() >= 0) return n.longValue();
+        return null;
+    }
+
+    private static CallListener.Call started(CallListener listener, String model) {
+        if (listener == null) return null;
+        try {
+            return listener.started(model);
+        } catch (RuntimeException e) {
+            System.out.println("[LLM] 사용량 기록 실패 (요청은 계속): " + e);
+            return null;
+        }
+    }
+
+    private static void finished(CallListener.Call call, String status, String responseModel, Usage usage) {
+        if (call == null) return;
+        try {
+            call.finished(status, responseModel, usage);
+        } catch (RuntimeException e) {
+            System.out.println("[LLM] 사용량 기록 실패 (요청은 계속): " + e);
+        }
     }
 
     private static String env(String key, String fallback) {

@@ -1,5 +1,6 @@
 package ui.platform;
 
+import ui.ApiClient.ApiException;
 import ui.ApiClient.TermEntry;
 
 import javax.swing.*;
@@ -15,6 +16,9 @@ import java.util.function.Predicate;
  * 여기서 넣은 용어는 다음 분석부터 번역기가 사전으로 쓰고, 결과 화면 Key Terms 에 나온다.
  * 분석 중 LLM 이 찾은 용어는 "Needs review" 로 들어오고, Approve 하거나 Edit 로 고치면 "Verified" 가 된다.
  * 화면에 들어올 때마다 {@link #refresh()} 로 서버에서 다시 읽는다.
+ *
+ * <p>검색은 누구나 하지만 추가·수정·삭제·승인은 관리자(ADMIN)만 할 수 있다. 관리자가 아니면 버튼을 끄고
+ * 안내 문구를 보여 준다. 서버가 403 으로 거절하면 (그사이 권한이 바뀐 경우) 그 문장을 보여 주고 버튼을 끈다.
  */
 class TermsPage extends JPanel {
 
@@ -31,12 +35,17 @@ class TermsPage extends JPanel {
     private static final String[] COLUMNS = {"Korean", "English", "Explanation", "Status"};
     static final String VERIFIED = "Verified";
     static final String NEEDS_REVIEW = "Needs review (auto)";
+    static final String VIEW_ONLY_NOTE = "View only: only administrators can add, edit, delete or approve terms.";
 
     private final TermApi api;
     private final Background background;
 
     private final JTextField searchField = new JTextField(20);
     private final JCheckBox reviewOnly = new JCheckBox("Needs review only");
+    /** 언어 섹션 (Languages.ALL 순서, 하나만). English = 팀 공용 사전, 나머지 = 이 PC 에 쌓인 그 언어 용어 (읽기만). */
+    private final List<JCheckBox> languageBoxes = new ArrayList<>();
+    /** 지금 표에 보이는 언어. */
+    private String shownLanguage = "en";
     private final DefaultTableModel model = new DefaultTableModel(COLUMNS, 0) {
         @Override
         public boolean isCellEditable(int row, int column) {
@@ -45,6 +54,11 @@ class TermsPage extends JPanel {
     };
     private final JTable table = new JTable(model);
     private final JLabel statusLabel = new JLabel(" ");
+    private final JLabel roleNote = new JLabel(VIEW_ONLY_NOTE);
+    /** 관리자만 쓰는 버튼 (Add, Approve, Edit, Delete) */
+    private final List<JButton> adminButtons = new ArrayList<>();
+    /** 지금 관리자 화면인지. 서버 허락과 별개로 버튼을 켜고 끄는 데만 쓴다. */
+    private boolean admin;
     /** 표의 줄 순서와 같은 용어 목록. */
     private final List<TermEntry> rows = new ArrayList<>();
 
@@ -63,6 +77,7 @@ class TermsPage extends JPanel {
         add(createHeader(), BorderLayout.NORTH);
         add(createTable(), BorderLayout.CENTER);
         add(createBottom(), BorderLayout.SOUTH);
+        applyRole(api.isAdmin());
     }
 
     // ---------------- 화면 구성 ----------------
@@ -89,14 +104,32 @@ class TermsPage extends JPanel {
         reviewOnly.addActionListener(e -> refresh());
         searchPanel.add(reviewOnly);
 
+        JPanel options = new JPanel(new GridLayout(2, 1, 0, 0));
+        options.setBackground(Theme.BACKGROUND);
+        options.add(Languages.checkRow("Language:", languageBoxes, this::refresh));
+        options.add(searchPanel);
+
         JPanel headerPanel = new JPanel(new BorderLayout(5, 10));
         headerPanel.setBackground(Theme.BACKGROUND);
         headerPanel.add(Theme.header("Term Dictionary", 26,
                 "Shared dictionary of major terms. Terms found by the AI are marked \"Needs review\" until approved.",
                 14),
                 BorderLayout.NORTH);
-        headerPanel.add(searchPanel, BorderLayout.SOUTH);
+        headerPanel.add(options, BorderLayout.SOUTH);
         return headerPanel;
+    }
+
+    /** 언어마다 표의 칸: English 는 사전 그대로, 다른 언어는 그 언어 이름 칸이 붙고 상태 칸은 없다. */
+    private void setColumns(String language) {
+        String label = Languages.label(language);
+        String[] columns = language.equals("en") ? COLUMNS
+                : new String[]{"Korean", label == null ? language : label, "English", "Explanation"};
+        model.setColumnIdentifiers(columns);
+        int[] widths = language.equals("en") ? new int[]{160, 180, 420, 150} : new int[]{150, 170, 170, 420};
+        for (int i = 0; i < widths.length; i++) {
+            table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
+        }
+        table.getTableHeader().setFont(Theme.koreanFont(Font.BOLD, 13));   // 日本語 등 칸 이름
     }
 
     private JScrollPane createTable() {
@@ -115,7 +148,7 @@ class TermsPage extends JPanel {
             public Component getTableCellRendererComponent(JTable t, Object value, boolean selected,
                                                            boolean focus, int row, int column) {
                 Component c = super.getTableCellRendererComponent(t, value, selected, focus, row, column);
-                boolean review = row < rows.size() && rows.get(row).needsReview();
+                boolean review = shownLanguage.equals("en") && row < rows.size() && rows.get(row).needsReview();
                 if (!selected) {
                     c.setForeground(review && column == 3 ? Theme.DANGER : Theme.TITLE);
                 }
@@ -146,31 +179,89 @@ class TermsPage extends JPanel {
         buttonPanel.add(approveButton);
         buttonPanel.add(editButton);
         buttonPanel.add(deleteButton);
+        adminButtons.addAll(List.of(addButton, approveButton, editButton, deleteButton));
 
         statusLabel.setFont(Theme.koreanFont(13));
         statusLabel.setForeground(Theme.MUTED);
+        roleNote.setFont(Theme.font(Font.ITALIC, 12));
+        roleNote.setForeground(Theme.MUTED);
+
+        JPanel texts = new JPanel(new GridLayout(0, 1, 0, 2));
+        texts.setBackground(Theme.BACKGROUND);
+        texts.add(statusLabel);
+        texts.add(roleNote);
 
         JPanel bottom = new JPanel(new BorderLayout(10, 0));
         bottom.setBackground(Theme.BACKGROUND);
-        bottom.add(statusLabel, BorderLayout.CENTER);
+        bottom.add(texts, BorderLayout.CENTER);
         bottom.add(buttonPanel, BorderLayout.EAST);
         return bottom;
     }
 
-    // ---------------- 서버에서 읽기 ----------------
-
-    /** 지금 검색어로 용어를 서버에서 다시 읽는다. */
-    void refresh() {
-        String query = searchField.getText().strip();
-        boolean onlyReview = reviewOnly.isSelected();
-        showStatus("Loading terms...", false);
-        background.run(() -> api.search(query, onlyReview), this::showRows, e -> showStatus(e.getMessage(), true));
+    /**
+     * 관리자면 버튼을 켜고, 아니면 끄고 안내 문구를 보여 준다.
+     * 일본어·중국어·러시아어 섹션은 이 PC 에 쌓인 용어를 보기만 하므로 관리자라도 버튼을 끈다.
+     */
+    private void applyRole(boolean isAdmin) {
+        admin = isAdmin;
+        boolean english = Languages.selected(languageBoxes).equals("en");
+        for (JButton b : adminButtons) {
+            b.setEnabled(isAdmin && english);
+            b.setToolTipText(isAdmin ? null : VIEW_ONLY_NOTE);
+        }
+        roleNote.setVisible(!isAdmin);
     }
 
-    private void showRows(List<TermEntry> terms) {
+    /** 관리자가 아니면 안내하고 false. 버튼이 꺼져 있어도 한 번 더 막는다. */
+    private boolean requireAdmin() {
+        if (!admin) {
+            showStatus(VIEW_ONLY_NOTE, true);
+        }
+        return admin;
+    }
+
+    /** 저장 요청이 실패했을 때: 서버가 403(관리자 아님)이면 그 문장을 보여 주고 버튼을 끈다. */
+    private void showWriteError(Exception e) {
+        if (e instanceof ApiException api && api.getStatus() == 403) {
+            applyRole(false);
+        }
+        showStatus(e.getMessage(), true);
+    }
+
+    // ---------------- 서버에서 읽기 ----------------
+
+    /** 지금 검색어로 용어를 서버에서 다시 읽는다. 다른 사람이 로그인했을 수도 있어 권한도 다시 맞춘다. */
+    void refresh() {
+        applyRole(api.isAdmin());
+        String query = searchField.getText().strip();
+        boolean onlyReview = reviewOnly.isSelected();
+        String language = Languages.selected(languageBoxes);
+        // 다른 언어 섹션은 이 PC 에 쌓인 용어를 보기만 한다 (추가·수정·승인·삭제는 English 팀 사전에서).
+        // 버튼은 위 applyRole 이 언어까지 보고 켜고 끈다.
+        boolean english = language.equals("en");
+        reviewOnly.setEnabled(english);
+        showStatus("Loading terms...", false);
+        background.run(() -> english ? api.search(query, onlyReview) : api.searchLanguage(language, query),
+                terms -> {
+                    if (language.equals(Languages.selected(languageBoxes))) {   // 그새 다른 언어를 골랐으면 버린다
+                        showRows(language, terms);
+                    }
+                },
+                e -> showStatus(e.getMessage(), true));
+    }
+
+    private void showRows(String language, List<TermEntry> terms) {
         rows.clear();
         rows.addAll(terms);
         model.setRowCount(0);
+        if (!language.equals(shownLanguage) || model.getColumnCount() != 4) {
+            setColumns(language);
+        }
+        shownLanguage = language;
+        if (!language.equals("en")) {
+            showLanguageRows(language, terms);
+            return;
+        }
         for (TermEntry t : terms) {
             model.addRow(new Object[]{t.korean(), orEmpty(t.english()), orEmpty(t.explanation()),
                     t.needsReview() ? NEEDS_REVIEW : VERIFIED});
@@ -182,16 +273,37 @@ class TermsPage extends JPanel {
             } else if (reviewOnly.isSelected()) {
                 showStatus("No term is waiting for review.", false);
             } else {
-                showStatus("The dictionary is empty. Click \"Add Term\" to add one.", false);
+                showStatus(admin ? "The dictionary is empty. Click \"Add Term\" to add one."
+                        : "The dictionary is empty.", false);
             }
         } else {
             showStatus(terms.size() + " term(s)" + (review > 0 ? " · " + review + " need review" : ""), false);
         }
     }
 
+    /** 일본어·중국어·러시아어 섹션: 한국어 · 그 언어 이름 · 영어 · 그 언어 설명 (읽기만). */
+    private void showLanguageRows(String language, List<TermEntry> terms) {
+        for (TermEntry t : terms) {
+            model.addRow(new Object[]{t.korean(), orEmpty(t.term()), orEmpty(t.english()), orEmpty(t.explanation())});
+        }
+        String label = Languages.label(language);
+        if (terms.isEmpty()) {
+            showStatus(!searchField.getText().isBlank()
+                    ? "No term matches \"" + searchField.getText().strip() + "\"."
+                    : "No " + label + " terms yet. They are added when you analyze a file with \"Translate to: "
+                    + label + "\".", false);
+        } else {
+            showStatus(terms.size() + " term(s) · from " + label
+                    + " analyses on this PC (read-only, edit terms in English)", false);
+        }
+    }
+
     // ---------------- 버튼 동작 ----------------
 
     private void addTerm() {
+        if (!requireAdmin()) {
+            return;
+        }
         Optional<TermForm> form = formDialog.ask("Add Term", null);
         if (form.isEmpty()) {
             return;
@@ -202,10 +314,13 @@ class TermsPage extends JPanel {
                     refresh();
                     showStatus("Added: " + saved.korean(), false);
                 },
-                e -> showStatus(e.getMessage(), true));
+                this::showWriteError);
     }
 
     private void editSelected() {
+        if (!requireAdmin()) {
+            return;
+        }
         Optional<TermEntry> selected = selected();
         if (selected.isEmpty()) {
             showStatus("Select a term to edit.", true);
@@ -222,10 +337,13 @@ class TermsPage extends JPanel {
                     refresh();
                     showStatus("Saved: " + saved.korean(), false);
                 },
-                e -> showStatus(e.getMessage(), true));
+                this::showWriteError);
     }
 
     private void approveSelected() {
+        if (!requireAdmin()) {
+            return;
+        }
         Optional<TermEntry> selected = selected();
         if (selected.isEmpty()) {
             showStatus("Select a term to approve.", true);
@@ -241,10 +359,13 @@ class TermsPage extends JPanel {
                     refresh();
                     showStatus("Approved: " + saved.korean(), false);
                 },
-                e -> showStatus(e.getMessage(), true));
+                this::showWriteError);
     }
 
     private void deleteSelected() {
+        if (!requireAdmin()) {
+            return;
+        }
         Optional<TermEntry> selected = selected();
         if (selected.isEmpty()) {
             showStatus("Select a term to delete.", true);
@@ -260,7 +381,7 @@ class TermsPage extends JPanel {
         }, ignored -> {
             refresh();
             showStatus("Deleted: " + current.korean(), false);
-        }, e -> showStatus(e.getMessage(), true));
+        }, this::showWriteError);
     }
 
     private Optional<TermEntry> selected() {
@@ -366,7 +487,33 @@ class TermsPage extends JPanel {
         approveSelected();
     }
 
+    /** 관리자 버튼이 켜져 있는지 (모두 같이 켜고 끈다) */
+    boolean adminButtonsEnabled() {
+        return adminButtons.stream().allMatch(JButton::isEnabled);
+    }
+
+    boolean viewOnlyNoteVisible() {
+        return roleNote.isVisible();
+    }
+
     void setReviewOnly(boolean only) {
         reviewOnly.setSelected(only);
+    }
+
+    /** 언어 섹션을 고른다 (refresh 도 불린다). */
+    void selectLanguage(String code) {
+        Languages.select(languageBoxes, code);
+    }
+
+    String selectedLanguage() {
+        return Languages.selected(languageBoxes);
+    }
+
+    String columnName(int column) {
+        return model.getColumnName(column);
+    }
+
+    boolean editingEnabled() {
+        return adminButtons.stream().allMatch(JButton::isEnabled);
     }
 }
