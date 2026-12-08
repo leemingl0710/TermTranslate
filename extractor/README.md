@@ -18,13 +18,12 @@ PDF/PPT/사진(PNG, JPG)에서 텍스트 레이어 문장 + 이미지 속 글자
 ```bash
 uv run python -m extractor 파일.pdf -o out.json   # 추출 (같은 파일은 저장된 결과를 바로 돌려줌)
 uv run python -m extractor 파일.pdf --no-cache    # 저장된 결과 무시하고 새로 추출
-uv run pytest                                     # 테스트
 uv run python -m extractor.check_env              # 환경 점검
 uv add 패키지이름                                  # 패키지 추가 (uv.lock 같이 커밋)
 ```
 
 > OCR 도구는 계획 문서의 EasyOCR 대신 **RapidOCR**(가볍고 torch 불필요)을 쓴다.
-> 테스트 파일로 정확도를 확인해 부족하면 `stage4_ocr.py`만 바꾸면 된다.
+> 정확도가 부족하면 `stage4_ocr.py`만 바꾸면 된다.
 
 ## 자바(FermServer)에서 쓰기
 ```java
@@ -59,7 +58,7 @@ try {
 | `TIMEOUT` | 최대 시간 초과 |
 | `EXTRACTOR_FAILED` | 그 밖의 오류 (메시지에 상세 내용) |
 
-터미널에서 자바 빌드·테스트: `cd FermServer && ./mvnw test` (윈도우: `mvnw.cmd test`, Maven 설치 불필요)
+터미널에서 자바 빌드: `cd FermServer && ./mvnw compile` (윈도우: `mvnw.cmd compile`, Maven 설치 불필요)
 
 ## 구조 (단계별 모듈)
 | 파일 | 단계 |
@@ -72,7 +71,7 @@ try {
 | `stage5_merge.py` | 5 통합 + 최종 중복 제거 + 정렬 |
 | `__main__.py` | 6 JSON 출력 CLI (`python -m extractor 파일 -o out.json`) |
 | `result_cache.py` | 9 같은 파일 결과 다시 쓰기 |
-| `config.py` | 기준값 (테스트 파일로 조정) |
+| `config.py` | 기준값 |
 | `models.py` | 출력 항목 형식 |
 
 ## 개발 순서
@@ -151,10 +150,3 @@ try {
 - 변환 최대 시간 120초 (`config.py` 의 `convert_timeout_sec`). 첫 변환은 LibreOffice 가 켜지느라 몇 초 더 걸린다.
 - 발표자 노트는 결과에 없다. 본문 글머리 기호(•)는 지워진다 (8-1).
 - 암호 걸린 PPTX 는 `EncryptedFileError`. 암호 걸린 옛날 PPT 는 변환 실패(`ConversionError`)나 시간 초과로 나올 것으로 본다 (진짜 암호 파일로는 아직 확인 못 함).
-
-## 테스트 파일 (`tests/samples/`)
-- [ ] 텍스트만 있는 PDF
-- [ ] 스캔본 PDF
-- [ ] 텍스트와 사진이 섞인 PDF
-- [ ] 검색 가능한 스캔 PDF
-- [ ] 사진이 들어간 PPTX

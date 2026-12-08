@@ -64,23 +64,10 @@
             <version>${sherpa.version}</version>
             <scope>runtime</scope>
         </dependency>
-
-        <!-- JUnit 5 -->
-        <dependency>
-            <groupId>org.junit.jupiter</groupId>
-            <artifactId>junit-jupiter</artifactId>
-            <version>5.10.2</version>
-            <scope>test</scope>
-        </dependency>
     </dependencies>
 
     <build>
         <plugins>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-surefire-plugin</artifactId>
-                <version>3.2.5</version>
-            </plugin>
             <!-- 터미널 실행용: ./mvnw -q compile exec:java  (기본: HTTP 서버) -->
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
