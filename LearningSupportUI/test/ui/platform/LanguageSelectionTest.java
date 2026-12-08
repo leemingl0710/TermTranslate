@@ -27,6 +27,13 @@ class LanguageSelectionTest {
     /** 받은 언어를 기록하는 가짜. */
     private static final class RecordingUploader implements Uploader {
         final List<String> languages = new ArrayList<>();
+        final List<String> categories = new ArrayList<>();
+
+        @Override
+        public ApiClient.UploadResult upload(Path file, String language, String category) {
+            categories.add(category);
+            return upload(file, language);
+        }
 
         @Override
         public boolean isServerUp() {
@@ -112,6 +119,14 @@ class LanguageSelectionTest {
         RecordingUploader fake = new RecordingUploader();
         new BatchUploader(fake.withLanguage("ja")).run(List.of(new File("a.pdf"), new File("b.pdf")));
         assertEquals(List.of("ja", "ja"), fake.languages);
+    }
+
+    @Test
+    void withSendsLanguageAndCategoryForEveryFile() {
+        RecordingUploader fake = new RecordingUploader();
+        new BatchUploader(fake.with("ja", "자바")).run(List.of(new File("a.pdf"), new File("b.pdf")));
+        assertEquals(List.of("ja", "ja"), fake.languages, "카테고리가 언어 자리에 들어가지 않음");
+        assertEquals(List.of("자바", "자바"), fake.categories);
     }
 
     @Test

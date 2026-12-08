@@ -34,6 +34,9 @@ class HistoryPage extends JPanel {
     private final JLabel statusLabel = new JLabel(" ");
     /** 지금 목록에 보이는 이력 (테스트에서 확인용). */
     private final List<ResultSummary> shown = new ArrayList<>();
+    private final JComboBox<String> categoryBox = new JComboBox<>();
+    private final List<ResultSummary> allRows = new ArrayList<>();
+    private boolean updatingCategories = false;
     /** 삭제 확인. 테스트에서는 바꿔 끼운다. */
     private Predicate<String> confirmDelete = fileName -> JOptionPane.showConfirmDialog(this,
             "Do you want to delete this history record?\n" + fileName
@@ -77,6 +80,7 @@ class HistoryPage extends JPanel {
         searchField.addActionListener(e -> refresh());
         resetButton.addActionListener(e -> {
             searchField.setText("");
+            categoryBox.setSelectedItem("All Categories");
             refresh();
         });
         refreshButton.addActionListener(e -> refresh());
@@ -89,11 +93,32 @@ class HistoryPage extends JPanel {
         searchPanel.add(resetButton);
         searchPanel.add(refreshButton);
 
+        categoryBox.addItem("All Categories");
+        categoryBox.setPreferredSize(new Dimension(160, 30));
+        categoryBox.setFont(Theme.koreanFont(13));   // 한국어 카테고리 이름
+
+        categoryBox.addActionListener(e -> {
+            if (!updatingCategories) {
+                filterByCategory();
+            }
+        });
+
+        // 카테고리 줄을 검색 줄 위에 따로 둔다 (한 줄에 두면 창이 좁을 때 오른쪽 끝이 잘린다)
+        JPanel categoryPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 5));
+        categoryPanel.setBackground(Theme.BACKGROUND);
+        categoryPanel.add(new JLabel("Category:"));
+        categoryPanel.add(categoryBox);
+
+        JPanel filterPanel = new JPanel(new GridLayout(0, 1, 0, 0));
+        filterPanel.setBackground(Theme.BACKGROUND);
+        filterPanel.add(categoryPanel);
+        filterPanel.add(searchPanel);
+
         JPanel headerPanel = new JPanel(new BorderLayout(5, 10));
         headerPanel.setBackground(Theme.BACKGROUND);
         headerPanel.add(Theme.header("Analysis History", 26,
                 "View your previously analyzed learning materials.", 14), BorderLayout.NORTH);
-        headerPanel.add(searchPanel, BorderLayout.SOUTH);
+        headerPanel.add(filterPanel, BorderLayout.SOUTH);
         return headerPanel;
     }
 
@@ -108,6 +133,12 @@ class HistoryPage extends JPanel {
 
     /** 로그아웃할 때: 앞사람의 목록과 검색어를 지운다. */
     void clear() {
+        allRows.clear();
+
+        updatingCategories = true;
+        categoryBox.removeAllItems();
+        categoryBox.addItem("All Categories");
+        updatingCategories = false;
         searchField.setText("");
         shown.clear();
         historyPanel.removeAll();
@@ -116,7 +147,66 @@ class HistoryPage extends JPanel {
         showStatus(" ", false);
     }
 
+    private String categoryOf(ResultSummary row) {
+        return row.category() == null || row.category().isBlank()
+                ? "Uncategorized" : row.category();
+    }
+
     private void showRows(List<ResultSummary> rows) {
+        allRows.clear();
+        allRows.addAll(rows);
+
+        String selected = (String) categoryBox.getSelectedItem();
+
+        java.util.Set<String> categories = new java.util.TreeSet<>();
+
+        if (!searchField.getText().isBlank()) {
+            for (int i = 1; i < categoryBox.getItemCount(); i++) {
+                categories.add(categoryBox.getItemAt(i));
+            }
+        }
+
+        for (ResultSummary row : rows) {
+            categories.add(categoryOf(row));
+        }
+
+        updatingCategories = true;
+
+        categoryBox.removeAllItems();
+        categoryBox.addItem("All Categories");
+
+        for (String category : categories) {
+            categoryBox.addItem(category);
+        }
+
+        if (categories.contains(selected)) {
+            categoryBox.setSelectedItem(selected);
+        } else {
+            categoryBox.setSelectedItem("All Categories");
+        }
+
+        updatingCategories = false;
+
+        filterByCategory();
+    }
+
+    private void filterByCategory() {
+        String selected = (String) categoryBox.getSelectedItem();
+
+        List<ResultSummary> filtered = new ArrayList<>();
+
+        for (ResultSummary row : allRows) {
+            if (selected == null
+                    || "All Categories".equals(selected)
+                    || categoryOf(row).equals(selected)) {
+                filtered.add(row);
+            }
+        }
+
+        renderRows(filtered);
+    }
+
+    private void renderRows(List<ResultSummary> rows) {
         shown.clear();
         shown.addAll(rows);
         historyPanel.removeAll();
@@ -146,8 +236,8 @@ class HistoryPage extends JPanel {
         fileName.setFont(Theme.koreanFont(15).deriveFont(Font.BOLD));
         fileName.setForeground(Theme.TITLE);
 
-        JLabel status = new JLabel(describe(row));
-        status.setFont(Theme.koreanFont(12));   // 日本語·中文·Русский 도 보이게
+        JLabel status = new JLabel("Category: " + categoryOf(row) + " | " + describe(row));
+        status.setFont(Theme.koreanFont(12));   // 한국어 카테고리, 日本語·中文·Русский 도 보이게
         status.setForeground(row.translated() ? Theme.SUCCESS : Theme.MUTED);
 
         JPanel infoPanel = new JPanel(new GridLayout(2, 1, 5, 5));

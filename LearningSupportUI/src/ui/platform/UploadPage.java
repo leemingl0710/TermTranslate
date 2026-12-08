@@ -39,6 +39,10 @@ class UploadPage extends JPanel {
     private final JList<String> fileList = new JList<>(fileModel);
     private final JProgressBar analysisProgressBar = new JProgressBar(0, 100);
 
+    /** 만든 카테고리 이름 (Uncategorized 제외). 로그인하면 이력에 있는 카테고리로 채운다. */
+    private final List<String> chapters = new ArrayList<>();
+    private final JComboBox<String> chapterBox = new JComboBox<>();
+
     /** Languages.ALL 과 같은 순서. 한 ButtonGroup 에 묶여 하나만 고를 수 있다. */
     private final List<JCheckBox> languageBoxes = new ArrayList<>();
 
@@ -47,6 +51,7 @@ class UploadPage extends JPanel {
     private JButton analyzeButton;
     private JButton retryButton;
     private boolean running;
+    private String batchCategory = "Uncategorized";
     /** 마지막 분석의 파일별 결과 (selectedFiles 와 같은 순서). 목록을 바꾸면 비운다. */
     private List<BatchUploader.FileOutcome> lastOutcomes;
 
@@ -71,12 +76,31 @@ class UploadPage extends JPanel {
     // ---------------- 화면 구성 ----------------
 
     private JPanel createHeader() {
+        chapterBox.addItem("Uncategorized");
+        chapterBox.setPreferredSize(new Dimension(250, 35));
+        chapterBox.setFont(Theme.koreanFont(14));
+
+        JButton chapterButton = Theme.button("Create Category", 13, null);
+        chapterButton.addActionListener(e -> createChapter());
+
+        JPanel chapterPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 5));
+        chapterPanel.setBackground(Theme.BACKGROUND);
+        chapterPanel.add(new JLabel("Category:"));
+        chapterPanel.add(chapterBox);
+        chapterPanel.add(chapterButton);
+
+        // 카테고리 줄 아래에 번역 언어 줄
+        JPanel optionPanel = new JPanel(new GridLayout(0, 1, 0, 5));
+        optionPanel.setBackground(Theme.BACKGROUND);
+        optionPanel.add(chapterPanel);
+        optionPanel.add(createLanguagePanel());
+
         JPanel headerPanel = new JPanel(new BorderLayout(5, 10));
         headerPanel.setBackground(Theme.BACKGROUND);
         headerPanel.add(Theme.header("Upload Learning Materials", 26,
                 "Select your lecture materials (PDF, PPT, PPTX, or photos: PNG, JPG). They are analyzed in list order.", 14),
                 BorderLayout.NORTH);
-        headerPanel.add(createLanguagePanel(), BorderLayout.SOUTH);
+        headerPanel.add(optionPanel, BorderLayout.SOUTH);
         return headerPanel;
     }
 
@@ -243,6 +267,11 @@ class UploadPage extends JPanel {
             return;
         }
         List<File> files = new ArrayList<>(selectedFiles); // 지금 목록 순서를 고정
+        batchCategory = (String) chapterBox.getSelectedItem();
+
+        if (batchCategory == null || batchCategory.isBlank()) {
+            batchCategory = "Uncategorized";
+        }
         for (int i = 0; i < files.size(); i++) {
             fileStatuses.set(i, WAITING);
         }
@@ -286,6 +315,7 @@ class UploadPage extends JPanel {
 
     private void setRunning(boolean value) {
         running = value;
+        chapterBox.setEnabled(!value);
         selectButton.setEnabled(!value);
         removeButton.setEnabled(!value);
         analyzeButton.setEnabled(!value);
@@ -347,7 +377,7 @@ class UploadPage extends JPanel {
                     });
                 }
             };
-            BatchUploader batch = new BatchUploader(uploader.withLanguage(language));
+            BatchUploader batch = new BatchUploader(uploader.with(language, batchCategory));
             return previous == null ? batch.run(files, listener) : batch.retry(previous, listener);
         }
 
@@ -420,6 +450,42 @@ class UploadPage extends JPanel {
         return summary.toString();
     }
 
+    private void createChapter() {
+        if (running) {
+            return;
+        }
+        String chapterName = JOptionPane.showInputDialog(this, "Enter a category name:",
+                "Create Category", JOptionPane.PLAIN_MESSAGE);
+        if (chapterName == null) {
+            return;
+        }
+        chapterName = chapterName.trim();
+        if (chapterName.codePointCount(0, chapterName.length()) > 100) {
+            JOptionPane.showMessageDialog(this,
+                    "Category name must be 100 characters or less.");
+            return;
+        }
+
+        if (chapterName.equalsIgnoreCase("Uncategorized")
+                || chapterName.equalsIgnoreCase("All Categories")) {
+            JOptionPane.showMessageDialog(this,
+                    "This category name is reserved.");
+            return;
+        }
+        if (chapterName.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "Please enter a category name.");
+            return;
+        }
+        if (chapters.contains(chapterName)) {
+            JOptionPane.showMessageDialog(this, "This category already exists.");
+            return;
+        }
+        chapters.add(chapterName);
+        chapterBox.addItem(chapterName);
+        chapterBox.setSelectedItem(chapterName);
+        JOptionPane.showMessageDialog(this, "Category created: " + chapterName);
+    }
+
     // ---------------- 백엔드 연동용 ----------------
 
     /** 고른 순서 그대로의 파일 목록. */
@@ -438,5 +504,30 @@ class UploadPage extends JPanel {
         forgetOutcomes();
         refreshFileList();
         showProgress(0, "Ready for analysis");
+    }
+
+    // 로그아웃 시 카테고리 초기화
+    void clearCategories() {
+        chapters.clear();
+        chapterBox.removeAllItems();
+        chapterBox.addItem("Uncategorized");
+        chapterBox.setSelectedItem("Uncategorized");
+    }
+
+    // 서버에 저장된 카테고리 불러오기
+    void loadCategories(List<ApiClient.ResultSummary> rows) {
+        for (ApiClient.ResultSummary row : rows) {
+            String category = row.category();
+
+            if (category != null
+                    && !category.isBlank()
+                    && !category.equals("Uncategorized")
+                    && !category.equals("All Categories")
+                    && !chapters.contains(category)) {
+
+                chapters.add(category);
+                chapterBox.addItem(category);
+            }
+        }
     }
 }

@@ -95,10 +95,21 @@ public class MainFrame extends JFrame {
 
         loginPage = new LoginPage(AuthApi.of(api), Background.SWING, username -> {
             // 관리자면 표시하고 용어 사전 메뉴를 보여 준다. 일반 계정에는 메뉴 자체가 없다
-            userLabel.setText("Signed in as " + username + (api.isAdmin() ? " (admin)" : ""));
+            String signedIn = "Signed in as " + username + (api.isAdmin() ? " (admin)" : "");
+            userLabel.setText(signedIn);
             setTermsMenuVisible(api.isAdmin());
             sidePanel.setVisible(true);
             showPage(Page.HOME);
+
+            // 로그인 후 저장된 카테고리 불러오기 (그사이 로그아웃·다른 계정 로그인이면 버린다)
+            Background.SWING.run(
+                    () -> api.listResults(""),
+                    rows -> {
+                        if (sidePanel.isVisible() && userLabel.getText().equals(signedIn)) {
+                            uploadPage.loadCategories(rows);
+                        }
+                    },
+                    error -> System.err.println("Failed to load categories: " + error.getMessage()));
         });
         addPage(Page.LOGIN, loginPage);
         addPage(Page.HOME, new HomePage());
@@ -139,6 +150,7 @@ public class MainFrame extends JFrame {
         resultPage.showResults(List.of());
         historyPage.clear();
         uploadPage.clearFiles();
+        uploadPage.clearCategories();
         livePage.abandon();
         userLabel.setText("");
         logoutButton.setEnabled(true);

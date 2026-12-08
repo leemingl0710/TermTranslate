@@ -59,6 +59,15 @@ class ApiServerTest {
         ExtractionException failWith;
         /** 마지막으로 받은 번역 언어 (lang 이 없으면 null) */
         String language;
+        /** 마지막으로 받은 카테고리 */
+        String category;
+
+        @Override
+        public UploadResult analyze(int userId, String originalName, Path uploaded, String language,
+                                    String category) throws ExtractionException {
+            this.category = category;
+            return analyze(userId, originalName, uploaded, language);
+        }
 
         @Override
         public UploadResult analyze(int userId, String originalName, Path uploaded, String language)
@@ -253,6 +262,34 @@ class ApiServerTest {
         assertEquals(201, res.statusCode());
         assertEquals("ja", fake.language);
         assertEquals("강의.pdf", fake.receivedName);
+    }
+
+    @Test
+    void uploadPassesLanguageAndCategorySeparately() throws Exception {
+        HttpResponse<String> res = http.send(withToken(HttpRequest.newBuilder(URI.create(base + "/documents?filename=a.pdf"
+                        + "&lang=ja&category=" + URLEncoder.encode("자바 응용", StandardCharsets.UTF_8))))
+                        .POST(HttpRequest.BodyPublishers.ofByteArray("%PDF-test".getBytes())).build(),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertEquals(201, res.statusCode());
+        assertEquals("ja", fake.language);
+        assertEquals("자바 응용", fake.category);
+    }
+
+    @Test
+    void uploadWithoutCategoryIsUncategorized() throws Exception {
+        assertEquals(201, upload("강의.pdf", "%PDF-test".getBytes()).statusCode());
+        assertEquals("Uncategorized", fake.category);
+        assertNull(fake.language);
+    }
+
+    @Test
+    void uploadRejectsTooLongCategory() throws Exception {
+        HttpResponse<String> res = http.send(withToken(HttpRequest.newBuilder(URI.create(base
+                        + "/documents?filename=a.pdf&category=" + "가".repeat(101))))
+                        .POST(HttpRequest.BodyPublishers.ofByteArray("%PDF-test".getBytes())).build(),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertEquals(400, res.statusCode());
+        assertNull(fake.receivedName, "분석을 시작하지 않음");
     }
 
     @Test

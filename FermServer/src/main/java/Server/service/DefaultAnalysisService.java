@@ -123,12 +123,21 @@ public final class DefaultAnalysisService implements AnalysisService {
 
     @Override
     public UploadResult analyze(int userId, String originalName, Path uploaded) throws ExtractionException, SQLException {
-        return analyze(userId, originalName, uploaded, null);
+        return analyze(userId, originalName, uploaded, null, null);
     }
 
-    /** @param language 번역·요약 언어 (en, ja, zh, ru). null 이면 서버 기본 언어 */
     @Override
     public UploadResult analyze(int userId, String originalName, Path uploaded, String language)
+            throws ExtractionException, SQLException {
+        return analyze(userId, originalName, uploaded, language, null);
+    }
+
+    /**
+     * @param language 번역·요약 언어 (en, ja, zh, ru). null 이면 서버 기본 언어
+     * @param category documents.category. null·빈 문자열이면 'Uncategorized'
+     */
+    @Override
+    public UploadResult analyze(int userId, String originalName, Path uploaded, String language, String category)
             throws ExtractionException, SQLException {
         // 1. 저장: uploads/<무작위 폴더>/<원래 이름> (같은 이름끼리 겹치지 않고, 추출 결과에도 원래 이름이 남음)
         //    파일 이름에 경로 문자(/ \ : 등)가 섞여 있어도 업로드 폴더 밖으로 나가지 않게 정리
@@ -178,7 +187,7 @@ public final class DefaultAnalysisService implements AnalysisService {
             try (Connection conn = db.open()) {
                 conn.setAutoCommit(false);
                 try {
-                    UploadResult result = insert(conn, userId, originalName, saved.toString(), items, translation);
+                    UploadResult result = insert(conn, userId, originalName, saved.toString(), category, items, translation);
                     conn.commit();
                     stored = true;
                     if (session != null) {
@@ -216,7 +225,7 @@ public final class DefaultAnalysisService implements AnalysisService {
         try (Connection conn = db.open()) {
             conn.setAutoCommit(false);
             try {
-                UploadResult result = insert(conn, userId, title, null, items, translation);
+                UploadResult result = insert(conn, userId, title, null, null, items, translation);
                 conn.commit();
                 return result;
             } catch (SQLException | RuntimeException e) {
@@ -227,9 +236,9 @@ public final class DefaultAnalysisService implements AnalysisService {
     }
 
     /** documents + analysis_results + 용어를 넣는다. commit 은 부른 쪽에서 한다. */
-    private static UploadResult insert(Connection conn, int userId, String name, String filePath,
+    private static UploadResult insert(Connection conn, int userId, String name, String filePath, String category,
                                        List<Item> items, Translation translation) throws SQLException {
-        int documentId = DocumentDao.insert(conn, userId, name, filePath);
+        int documentId = DocumentDao.insert(conn, userId, name, filePath, category);
         int resultId = AnalysisResultDao.insert(conn, documentId, toJson(items),
                 translation.translatedText(), translation.explanation(),
                 translation.summary(), translation.examQuestions());
@@ -304,7 +313,7 @@ public final class DefaultAnalysisService implements AnalysisService {
                     .map(s -> new ResultSummary(s.resultId(), s.documentId(), s.fileName(),
                             s.analyzedAt() == null ? null : s.analyzedAt().toString(),
                             s.itemCount(), s.translated(), s.termCount(),
-                            LanguageDetector.detect(s.translatedHead())))
+                            LanguageDetector.detect(s.translatedHead()), s.category()))
                     .toList();
         }
     }

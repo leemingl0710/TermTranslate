@@ -54,12 +54,12 @@
 | `POST /auth/signup` (본문: `{"username", "password"}`) | 회원가입 후 바로 로그인 (아이디 3~30자 영문 · 숫자 · `_ . -`, 비밀번호 8자 이상) | `201 {"token", "username", "role":"USER"}` |
 | `POST /auth/login` (본문 같음) | 로그인 | `200 {"token", "username", "role"}` (`role`: `USER` / `ADMIN`) |
 | `POST /auth/logout` | 로그아웃 (토큰을 지움) | `200 {"logged_out":true}` |
-| `POST /documents?filename=a.pdf` (본문: 파일) | 업로드 · 추출 · 저장 | `201 {"result_id", "document_id", "file_name", "item_count"}` |
+| `POST /documents?filename=a.pdf&lang=ja&category=자바` (본문: 파일) | 업로드 · 추출 · 저장 (`lang`: 번역 언어 en · ja · zh · ru, 생략하면 서버 기본 / `category`: 100자 이하, 생략하면 `Uncategorized`) | `201 {"result_id", "document_id", "file_name", "item_count"}` |
 | `POST /live?title=제목` | 실시간 강의 시작 | `201 {"id"}` |
 | `POST /live/{id}/audio?since=번호` (본문: 16kHz · 16bit · 모노 PCM) | 소리를 보내고 바뀐 문장 받기 | `200 {"version", "lines"}` |
 | `POST /live/{id}/stop?title=제목` | 끝내고 요약 · 저장 | `201 {"result_id", ...}` |
 | `GET /results/{id}` | 결과 조회 | `200 {"file_name", "items", "summary", ...}` |
-| `GET /results?q=강의` | 이력 목록 (최근 것부터, `q`: 파일 이름 검색, 생략하면 전체) | `200 [{"result_id", "file_name", "analyzed_at", "item_count", "translated", "term_count"}]` |
+| `GET /results?q=강의` | 이력 목록 (최근 것부터, `q`: 파일 이름 검색, 생략하면 전체) | `200 [{"result_id", "file_name", "analyzed_at", "item_count", "translated", "term_count", "language", "category"}]` |
 | `DELETE /results/{id}` | 이력 삭제 (문서 · 업로드 파일 · 용어 연결 포함, 용어 사전은 그대로) | `200 {"deleted":true}` |
 | `GET /terms?q=응력&unverified=true` | 용어 사전 검색 (`q`: 한국어 · 영어, 생략하면 전체 / `unverified=true`: 확인 전 용어만) | `200 [{"term_id", "korean", "english", "explanation", "verified"}]` |
 | `POST /terms` (본문: `{"korean", "english", "explanation"}`) | 용어 추가 (**관리자만**) | `201 {"term_id", ...}` |

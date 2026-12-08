@@ -403,6 +403,16 @@ HttpServer server = start(port, service, terms, memos, auth, live,
                 .map(String::strip)
                 .filter(s -> !s.isEmpty())
                 .orElseThrow(() -> new HttpError(400, "BAD_REQUEST", "filename 값이 필요합니다."));
+        // 카테고리 (선택): 없으면 'Uncategorized'. documents.category 가 VARCHAR(100)
+        String category = queryParam(ex, "category")
+                .map(String::strip)
+                .filter(s -> !s.isEmpty())
+                .orElse("Uncategorized");
+
+        if (category.codePointCount(0, category.length()) > 100) {
+            throw new HttpError(400, "BAD_REQUEST",
+                    "카테고리 이름은 100자 이하여야 합니다.");
+        }
         if (!isSupported(fileName)) {
             throw new HttpError(400, "UnsupportedFormatError", "PDF·PPT·이미지(PNG, JPG) 파일만 지원합니다: " + fileName);
         }
@@ -422,7 +432,7 @@ HttpServer server = start(port, service, terms, memos, auth, live,
             if (size == 0) {
                 throw new HttpError(400, "BAD_REQUEST", "파일 내용이 비어 있습니다.");
             }
-            UploadResult result = service.analyze(user.userId(), fileName, temp, language);
+            UploadResult result = service.analyze(user.userId(), fileName, temp, language, category);
             return new Response(201, result);
         } finally {
             Files.deleteIfExists(temp);   // 서비스가 옮겼으면 이미 없음

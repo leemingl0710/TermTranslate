@@ -31,6 +31,15 @@ public interface AnalysisService {
         return analyze(userId, originalName, uploaded);
     }
 
+    /**
+     * language 로 번역·요약하고 category (documents.category) 로 저장한다.
+     * category 가 null·빈 문자열이면 'Uncategorized'. 카테고리를 저장하지 못하는 구현(테스트용 가짜 등)은 무시한다.
+     */
+    default UploadResult analyze(int userId, String originalName, Path uploaded, String language, String category)
+            throws ExtractionException, SQLException {
+        return analyze(userId, originalName, uploaded, language);
+    }
+
     /** 이 사용자의 결과. 없거나 다른 사용자의 결과면 비어 있음. */
     Optional<ResultDetail> getResult(int userId, int resultId) throws SQLException;
 

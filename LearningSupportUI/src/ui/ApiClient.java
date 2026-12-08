@@ -145,12 +145,28 @@ public final class ApiClient {
             @JsonProperty("item_count") int itemCount,
             @JsonProperty("translated") boolean translated,
             @JsonProperty("term_count") int termCount,
-            @JsonProperty("language") String language) {
+            @JsonProperty("language") String language,
+            @JsonProperty("category") String category) {
+
+        /** 카테고리를 정하지 않은 문서 (documents.category 기본값). */
+        public static final String UNCATEGORIZED = "Uncategorized";
+
+        /** category: 예전 서버거나 비어 있으면 "Uncategorized" */
+        public ResultSummary {
+            if (category == null || category.isBlank()) {
+                category = UNCATEGORIZED;
+            }
+        }
 
         /** language: 번역 언어 코드 (en, ja, zh, ru). 예전 서버거나 번역이 없으면 null */
         public ResultSummary(int resultId, int documentId, String fileName, String analyzedAt,
+                             int itemCount, boolean translated, int termCount, String language) {
+            this(resultId, documentId, fileName, analyzedAt, itemCount, translated, termCount, language, null);
+        }
+
+        public ResultSummary(int resultId, int documentId, String fileName, String analyzedAt,
                              int itemCount, boolean translated, int termCount) {
-            this(resultId, documentId, fileName, analyzedAt, itemCount, translated, termCount, null);
+            this(resultId, documentId, fileName, analyzedAt, itemCount, translated, termCount, null, null);
         }
     }
 
@@ -319,7 +335,7 @@ synchronized (this) {
 
     /** 파일을 올리고 분석이 끝날 때까지 기다린다 (번역 언어는 서버 기본값). */
     public UploadResult upload(Path file) throws ApiException {
-        return upload(file, null);
+        return upload(file, null, null);
     }
 
     /**
@@ -327,13 +343,24 @@ synchronized (this) {
      * @param language 번역·요약 언어: en, ja, zh, ru (null 이면 서버 기본값, 보통 영어)
      */
     public UploadResult upload(Path file, String language) throws ApiException {
+        return upload(file, language, null);
+    }
+
+    /**
+     * 파일을 올리고 분석이 끝날 때까지 기다린다.
+     * @param language 번역·요약 언어: en, ja, zh, ru (null 이면 서버 기본값, 보통 영어)
+     * @param category 문서 카테고리 (null·빈 문자열이면 서버가 "Uncategorized" 로 저장)
+     */
+    public UploadResult upload(Path file, String language, String category) throws ApiException {
         String name = URLEncoder.encode(file.getFileName().toString(), StandardCharsets.UTF_8)
                 .replace("+", "%20");
         String lang = language == null || language.isBlank() ? ""
                 : "&lang=" + URLEncoder.encode(language.strip(), StandardCharsets.UTF_8);
+        String cat = category == null || category.isBlank() ? ""
+                : "&category=" + URLEncoder.encode(category.strip(), StandardCharsets.UTF_8).replace("+", "%20");
         HttpRequest req;
         try {
-            req = HttpRequest.newBuilder(URI.create(baseUrl + "/documents?filename=" + name + lang))
+            req = HttpRequest.newBuilder(URI.create(baseUrl + "/documents?filename=" + name + lang + cat))
                     // 스캔 PDF 의 글자 인식 + AI 번역·요약(묶음마다 LLM 호출)까지 기다린다
                     .timeout(Duration.ofMinutes(30))
                     .header("Content-Type", "application/octet-stream")
