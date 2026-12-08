@@ -33,16 +33,23 @@ class ResultPage extends JPanel {
     private final JTabbedPane learningTabs = new JTabbedPane();
     private final QuizPanel quizPanel = new QuizPanel();
     private final ChecklistPanel checklistPanel = new ChecklistPanel();
+    private final MemoPanel memoPanel;
 
     /** 파일 선택 순서 그대로의 결과 목록. */
     private final List<ApiClient.AnalysisResult> results = new ArrayList<>();
     private PagedResult current = PagedResult.of(null);
     private int currentPage = 0;
+    private int selectedFile;
     /** 콤보 상자를 코드로 채우는 동안 선택 이벤트를 무시한다. */
     private boolean fillingSelector = false;
 
     ResultPage() {
+        this(null);
+    }
+
+    ResultPage(MemoPanel memoPanel) {
         super(new BorderLayout(15, 15));
+        this.memoPanel = memoPanel;
         setBackground(Theme.BACKGROUND);
         setBorder(BorderFactory.createEmptyBorder(20, 25, 20, 25));
 
@@ -100,7 +107,7 @@ class ResultPage extends JPanel {
             return;
         }
         fileRow.setVisible(true);
-        fileSelector.setSelectedIndex(0);
+        selectedFile = 0;
         display(results.get(0));
     }
 
@@ -140,7 +147,12 @@ class ResultPage extends JPanel {
         fileSelector.setFont(Theme.koreanFont(13));
         fileSelector.addActionListener(e -> {
             int index = fileSelector.getSelectedIndex();
-            if (!fillingSelector && index >= 0 && index < results.size()) {
+            if (!fillingSelector && index >= 0 && index < results.size() && index != selectedFile) {
+                if (memoPanel != null && !memoPanel.canSwitchFile()) {
+                    fileSelector.setSelectedIndex(selectedFile);
+                    return;
+                }
+                selectedFile = index;
                 display(results.get(index));
             }
         });
@@ -201,6 +213,9 @@ class ResultPage extends JPanel {
         learningTabs.addTab("Key Terms", new JScrollPane(termsArea));
         learningTabs.addTab("Quiz", quizPanel);
         learningTabs.addTab("Checklist", checklistPanel);
+        if (memoPanel != null) {
+            learningTabs.addTab("Memo", memoPanel);
+        }
         learningTabs.setPreferredSize(new Dimension(700, 230));
         learningTabs.setMinimumSize(new Dimension(300, 150));
         return learningTabs;
@@ -209,6 +224,9 @@ class ResultPage extends JPanel {
     // ---------------- 내용 채우기 ----------------
 
     private void showEmptyState() {
+        if (memoPanel != null) {
+            memoPanel.showResult(0);
+        }
         current = PagedResult.of(null);
         currentPage = 0;
         fileRow.setVisible(false);
@@ -227,6 +245,9 @@ class ResultPage extends JPanel {
 
     /** 결과 하나를 화면에 펼친다 (1페이지부터). */
     private void display(ApiClient.AnalysisResult result) {
+        if (memoPanel != null) {
+            memoPanel.showResult(result.resultId());
+        }
         current = PagedResult.of(result);
         subtitleLabel.setText(displayName(result) + "  ·  " + current.pageCount() + " pages");
         StringBuilder translations = new StringBuilder();

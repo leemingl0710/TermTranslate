@@ -76,9 +76,12 @@ public class MainFrame extends JFrame {
         Navigator navigator = this::showPage;
         api = ApiClient.fromSystem();
         // 토큰이 만료되거나 서버가 다시 켜지면 로그인 화면으로
-        api.setOnLoginRequired(() -> SwingUtilities.invokeLater(
-                () -> backToLogin("Your session has expired. Please sign in again.")));
-        resultPage = new ResultPage();
+        api.setOnLoginRequired(() -> SwingUtilities.invokeLater(() -> {
+            if (!api.isLoggedIn()) {
+                backToLogin("Your session has expired. Please sign in again.");
+            }
+        }));
+        resultPage = new ResultPage(new MemoPanel(api, Background.SWING));
         // 업로드 화면은 목록 순서대로 서버에 올리고, 성공한 결과를 같은 순서로 결과 화면에 넘긴다
         uploadPage = new UploadPage(navigator, Uploader.of(api), resultPage::showResults);
         // 실시간 강의: 끝나면 요약 탭이 열린 결과 화면으로

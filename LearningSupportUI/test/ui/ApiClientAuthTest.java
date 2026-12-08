@@ -94,6 +94,27 @@ class ApiClientAuthTest {
     }
 
     @Test
+    void memoRequestsUseResultPathAndBearerToken() throws Exception {
+        server.createContext("/results/42/memo", ex -> {
+            record(ex);
+            switch (ex.getRequestMethod()) {
+                case "GET" -> reply(ex, 200, "{\"memo\":null}");
+                case "PUT" -> reply(ex, 200, "{\"memo\":{\"content\":\"강의 메모\",\"updated_at\":\"test\"}}");
+                case "DELETE" -> reply(ex, 200, "{\"deleted\":true}");
+                default -> reply(ex, 405, "{}");
+            }
+        });
+        client.login("alice", "password1");
+
+        assertNull(client.getMemo(42));
+        assertEquals("강의 메모", client.saveMemo(42, "강의 메모").content());
+        client.deleteMemo(42);
+        assertEquals(List.of("GET /results/42/memo | Bearer tok-123",
+                "PUT /results/42/memo | Bearer tok-123",
+                "DELETE /results/42/memo | Bearer tok-123"), requests.subList(1, requests.size()));
+    }
+
+    @Test
     void expiredTokenCallsBackOnce() throws Exception {
         AtomicInteger expired = new AtomicInteger();
         client.setOnLoginRequired(expired::incrementAndGet);

@@ -33,6 +33,8 @@ import Server.usage.ApiUsageLogger;
 import Server.usage.DbApiUsageLogger;
 import Server.usage.UsageSession;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
+import Server.service.MemoService;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -105,16 +107,18 @@ public final class ApiServer {
 
     private final AnalysisService service;
     private final TermService terms;
+    private final MemoService memos;
     private final AuthService auth;
     private final LiveService live;
     private final long maxUploadBytes;
     private final Path tempDir;
 
-    private ApiServer(AnalysisService service, TermService terms, AuthService auth, LiveService live,
+private ApiServer(AnalysisService service, TermService terms, MemoService memos, AuthService auth, LiveService live,
                       long maxUploadBytes, Path tempDir) {
         this.live = live;
         this.service = service;
         this.terms = terms;
+        this.memos = memos;
         this.auth = auth;
         this.maxUploadBytes = maxUploadBytes;
         this.tempDir = tempDir;
@@ -152,12 +156,16 @@ public final class ApiServer {
         TermService terms = new DefaultTermService(DBConnection::getConnection, termLanguages);
         AuthService auth = new DefaultAuthService(DBConnection::getConnection,
                 new TokenStore(Duration.ofHours(tokenHours)));
-        // 실시간 강의: 번역(LLM)이 켜져 있을 때만. 음성 인식은 이 PC 에서 한다
-        LiveService live = translator == null ? null : new LiveService(
-                new SherpaRecognizer(Path.of(env.get("SPEECH_MODEL_DIR", "models/speech"))),
-                userId -> new LlmLiveTranslator(translator, new UsageSession(usageLog, prices, userId)),
-                service::saveLecture);
-        HttpServer server = start(port, service, terms, auth, live, maxMb * 1024 * 1024, uploadDir.resolve("tmp"));
+MemoService memos = new MemoService(DBConnection::getConnection);
+
+// 실시간 강의 기능
+LiveService live = translator == null ? null : new LiveService(
+        new SherpaRecognizer(Path.of(env.get("SPEECH_MODEL_DIR", "models/speech"))),
+        userId -> new LlmLiveTranslator(translator, new UsageSession(usageLog, prices, userId)),
+        service::saveLecture);
+
+HttpServer server = start(port, service, terms, memos, auth, live,
+        maxMb * 1024 * 1024, uploadDir.resolve("tmp"));
 
         System.out.println("서버 시작: http://localhost:" + server.getAddress().getPort());
         System.out.println("  업로드 폴더: " + uploadDir.toAbsolutePath().normalize());
@@ -181,15 +189,31 @@ public final class ApiServer {
 
     /** 서버를 시작한다. port 가 0 이면 빈 포트를 고른다 (테스트용). terms 가 null 이면 /terms 는 503. */
     public static HttpServer start(int port, AnalysisService service, TermService terms, AuthService auth,
-                                   long maxUploadBytes, Path tempDir) throws IOException {
-        return start(port, service, terms, auth, null, maxUploadBytes, tempDir);
+                                   long maxUploadBytes, Path tempDir) throws IOException {        return start(port, service, terms, null, auth, null,
+                maxUploadBytes, tempDir);
     }
 
-    /** live 가 null 이면 /live 는 503. */
-    public static HttpServer start(int port, AnalysisService service, TermService terms, AuthService auth,
-                                   LiveService live, long maxUploadBytes, Path tempDir) throws IOException {
+    public static HttpServer start(int port, AnalysisService service,
+            TermService terms, MemoService memos, AuthService auth,
+            long maxUploadBytes, Path tempDir) throws IOException {
+        return start(port, service, terms, memos, auth, null,
+                maxUploadBytes, tempDir);
+    }
+
+    public static HttpServer start(int port, AnalysisService service,
+            TermService terms, AuthService auth, LiveService live,
+            long maxUploadBytes, Path tempDir) throws IOException {
+        return start(port, service, terms, null, auth, live,
+                maxUploadBytes, tempDir);
+    }
+
+    public static HttpServer start(int port, AnalysisService service,
+            TermService terms, MemoService memos, AuthService auth,
+            LiveService live, long maxUploadBytes, Path tempDir)
+            throws IOException {
         Files.createDirectories(tempDir);
-        ApiServer api = new ApiServer(service, terms, auth, live, maxUploadBytes, tempDir);
+        ApiServer api = new ApiServer(service, terms, memos, auth,
+                live, maxUploadBytes, tempDir);
         HttpServer server = HttpServer.create(new InetSocketAddress("localhost", port), 0);
         server.createContext("/health", ex -> api.handle(ex, "GET", api::health));
         server.createContext("/auth/signup", ex -> api.handle(ex, "POST", api::signup));
@@ -199,8 +223,13 @@ public final class ApiServer {
         server.createContext("/documents", ex -> api.handle(ex, "POST", api.authed(api::upload)));
         // "/results" 는 목록, "/results/{id}" 는 한 건 (자바 HttpServer 는 가장 긴 경로가 맞는 쪽으로 보낸다)
         server.createContext("/results", ex -> api.handle(ex, Map.of("GET", api.authed(api::listResults))));
-        server.createContext("/results/", ex -> api.handle(ex, Map.of(
-                "GET", api.authed(api::result), "DELETE", api.authed(api::deleteResult))));
+        Map<String, Handler> resultHandlers = Map.of(
+                "GET", api.authed(api::result), "DELETE", api.authed(api::deleteResult));
+        Map<String, Handler> memoHandlers = Map.of(
+                "GET", api.authed(api::getMemo), "PUT", api.authed(api::saveMemo),
+                "DELETE", api.authed(api::deleteMemo));
+        server.createContext("/results/", ex -> api.handle(ex,
+                ex.getRequestURI().getPath().endsWith("/memo") ? memoHandlers : resultHandlers));
         server.createContext("/terms", ex -> api.handle(ex, Map.of(
                 "GET", api.authed(api::searchTerms), "POST", api.adminOnly(api::addTerm))));
         // 용어 추가·수정·삭제·승인은 관리자만 (api.adminOnly). 검색은 로그인한 누구나
@@ -468,6 +497,64 @@ public final class ApiServer {
         int id = idFromPath(ex, "/results/", "결과");
         if (!service.deleteResult(user.userId(), id)) {
             throw new HttpError(404, "NOT_FOUND", "결과가 없습니다: " + id);
+        }
+        return new Response(200, Map.of("deleted", true));
+    }
+
+    // ---------------- 문서 메모 ----------------
+
+    private int memoResultId(HttpExchange ex) throws HttpError {
+        String path = ex.getRequestURI().getPath();
+        String id = path.substring("/results/".length());
+        try {
+            if (id.endsWith("/memo")) {
+                int resultId = Integer.parseInt(id.substring(0, id.length() - "/memo".length()));
+                if (resultId > 0) {
+                    return resultId;
+                }
+            }
+        } catch (NumberFormatException ignored) {
+            // 아래에서 잘못된 경로의 오류를 반환한다.
+        }
+        throw new HttpError(400, "BAD_REQUEST", "결과 번호가 올바르지 않습니다.");
+    }
+
+    private MemoService memoService() throws HttpError {
+        if (memos == null) {
+            throw new HttpError(503, "UNAVAILABLE", "메모 서비스를 사용할 수 없습니다.");
+        }
+        return memos;
+    }
+
+    private static HttpError memoResultNotFound() {
+        return new HttpError(404, "NOT_FOUND", "결과가 없습니다.");
+    }
+
+    private Response getMemo(HttpExchange ex, User user) throws Exception {
+        int id = memoResultId(ex);
+        return new Response(200, memoService().find(user.userId(), id)
+                .orElseThrow(ApiServer::memoResultNotFound));
+    }
+
+    private Response saveMemo(HttpExchange ex, User user) throws Exception {
+        int id = memoResultId(ex);
+        JsonNode input = readJson(ex, JsonNode.class, "메모가 필요합니다.");
+        JsonNode content = input.path("content");
+        if (!content.isTextual()) {
+            throw new HttpError(400, "BAD_REQUEST", "메모 본문은 문자열이어야 합니다.");
+        }
+        try {
+            return new Response(200, Map.of("memo", memoService().save(user.userId(), id, content.textValue())
+                    .orElseThrow(ApiServer::memoResultNotFound)));
+        } catch (IllegalArgumentException e) {
+            throw new HttpError(400, "BAD_REQUEST", e.getMessage());
+        }
+    }
+
+    private Response deleteMemo(HttpExchange ex, User user) throws Exception {
+        int id = memoResultId(ex);
+        if (!memoService().delete(user.userId(), id)) {
+            throw memoResultNotFound();
         }
         return new Response(200, Map.of("deleted", true));
     }
