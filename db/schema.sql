@@ -34,9 +34,18 @@ CREATE TABLE documents (
   user_id     INT NOT NULL REFERENCES users (user_id) ON DELETE CASCADE,
   file_name   VARCHAR(255) NOT NULL,
   file_path   VARCHAR(500),
-  uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  category    VARCHAR(100) NOT NULL DEFAULT 'Uncategorized'
 );
 CREATE INDEX idx_documents_user_id ON documents (user_id);
+
+-- One memo per document (document_id is the key); deleted together with the document.
+CREATE TABLE document_memos (
+  document_id INT PRIMARY KEY REFERENCES documents (document_id) ON DELETE CASCADE,
+  content     TEXT NOT NULL CHECK (char_length(content) BETWEEN 1 AND 10000),
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 
 -- LLM API usage: one row per actual LLM HTTP request (STARTED, then SUCCESS / TIMEOUT / HTTP_429 ...).
 -- Logs are kept when a user or document is deleted; user_id / document_id become NULL.
