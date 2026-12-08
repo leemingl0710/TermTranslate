@@ -92,7 +92,7 @@ class HistoryPage extends JPanel {
         searchPanel.add(searchButton);
         searchPanel.add(resetButton);
         searchPanel.add(refreshButton);
-        
+
         categoryBox.addItem("All Categories");
         categoryBox.setPreferredSize(new Dimension(160, 30));
         categoryBox.setFont(Theme.koreanFont(13));   // 한국어 카테고리 이름
@@ -103,14 +103,22 @@ class HistoryPage extends JPanel {
             }
         });
 
-        searchPanel.add(new JLabel("Category:"));
-        searchPanel.add(categoryBox);
+        // 카테고리 줄을 검색 줄 위에 따로 둔다 (한 줄에 두면 창이 좁을 때 오른쪽 끝이 잘린다)
+        JPanel categoryPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 5));
+        categoryPanel.setBackground(Theme.BACKGROUND);
+        categoryPanel.add(new JLabel("Category:"));
+        categoryPanel.add(categoryBox);
+
+        JPanel filterPanel = new JPanel(new GridLayout(0, 1, 0, 0));
+        filterPanel.setBackground(Theme.BACKGROUND);
+        filterPanel.add(categoryPanel);
+        filterPanel.add(searchPanel);
 
         JPanel headerPanel = new JPanel(new BorderLayout(5, 10));
         headerPanel.setBackground(Theme.BACKGROUND);
         headerPanel.add(Theme.header("Analysis History", 26,
                 "View your previously analyzed learning materials.", 14), BorderLayout.NORTH);
-        headerPanel.add(searchPanel, BorderLayout.SOUTH);
+        headerPanel.add(filterPanel, BorderLayout.SOUTH);
         return headerPanel;
     }
 
